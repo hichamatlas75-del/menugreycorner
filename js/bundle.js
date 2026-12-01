@@ -277,12 +277,41 @@
   var _singleCallListeners = /* @__PURE__ */ new Map();
   var _singleOrderListeners = /* @__PURE__ */ new Map();
   var _isSyncing = false;
-  async function syncNow() {
+  var _lastFullSyncAt = 0;
+  var FULL_SYNC_INTERVAL_MS = 60 * 1e3;
+  function hasRealtimeListeners() {
+    return _callsListeners.size > 0 || _ordersListeners.size > 0 || _tablesListeners.size > 0 || _singleCallListeners.size > 0 || _singleOrderListeners.size > 0;
+  }
+  async function syncFreezeOnly() {
     if (_isSyncing) return;
     _isSyncing = true;
     try {
-      const data = await apiFetch("/sync");
+      const data = await apiFetch("/system/freeze");
+      if (data && data.success && typeof data.frozen === "boolean") {
+        _cachedFrozen = data.frozen;
+        setLocalCollection("system_config", { frozen: _cachedFrozen });
+        _freezeListeners.forEach((cb) => {
+          try {
+            cb(_cachedFrozen);
+          } catch (e) {
+          }
+        });
+      }
+    } catch (err) {
+      console.warn("D1 Freeze Sync error:", err);
+    } finally {
+      _isSyncing = false;
+    }
+  }
+  async function syncNow(forceFull = false) {
+    if (_isSyncing) return;
+    _isSyncing = true;
+    try {
+      const now = Date.now();
+      const shouldFetchFull = forceFull || now - _lastFullSyncAt >= FULL_SYNC_INTERVAL_MS;
+      const data = await apiFetch(shouldFetchFull ? "/sync" : "/sync?scope=live");
       if (data && data.success) {
+        if (shouldFetchFull) _lastFullSyncAt = now;
         if (Array.isArray(data.calls)) {
           _cachedCalls = data.calls;
           setLocalCollection("calls", _cachedCalls);
@@ -388,11 +417,21 @@
   function scheduleNextSync() {
     if (_syncTimeoutId) clearTimeout(_syncTimeoutId);
     if (typeof window === "undefined") return;
+    const realtime = hasRealtimeListeners();
+    if (!realtime) {
+      _syncTimeoutId = setTimeout(async () => {
+        if (!document.hidden && _freezeListeners.size > 0) {
+          await syncFreezeOnly();
+        }
+        scheduleNextSync();
+      }, 6e4);
+      return;
+    }
     const hasPending = (_cachedCalls || []).some((c) => c.status === "pending") || (_cachedOrders || []).some((o) => o.status === "pending");
-    const delay = hasPending ? 1200 : 2500;
+    const delay = hasPending ? 2500 : 5e3;
     _syncTimeoutId = setTimeout(async () => {
       if (!document.hidden) {
-        await syncNow();
+        await syncNow(false);
         if (_allMembersListeners.size > 0) await syncMembersNow();
       }
       scheduleNextSync();
@@ -400,24 +439,36 @@
   }
   function startSyncLoop() {
     if (typeof window === "undefined") return;
-    syncNow();
+    if (hasRealtimeListeners()) {
+      syncNow(true);
+    } else {
+      syncFreezeOnly();
+    }
     scheduleNextSync();
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) {
-        syncNow();
-        syncMembersNow();
+        if (hasRealtimeListeners()) {
+          syncNow(true);
+        } else if (_freezeListeners.size > 0) {
+          syncFreezeOnly();
+        }
+        if (_allMembersListeners.size > 0) syncMembersNow();
         scheduleNextSync();
       }
     });
     window.addEventListener("online", () => {
-      syncNow();
-      syncMembersNow();
+      if (hasRealtimeListeners()) {
+        syncNow(true);
+      } else if (_freezeListeners.size > 0) {
+        syncFreezeOnly();
+      }
+      if (_allMembersListeners.size > 0) syncMembersNow();
       scheduleNextSync();
     });
   }
   var dbService = {
-    syncNow() {
-      return syncNow();
+    syncNow(forceFull = true) {
+      return syncNow(forceFull);
     },
     syncMembersNow() {
       return syncMembersNow();
@@ -497,6 +548,7 @@
         _singleCallListeners.set(callId, /* @__PURE__ */ new Set());
       }
       _singleCallListeners.get(callId).add(callback);
+      scheduleNextSync();
       const found = _cachedCalls.find((c) => String(c.id) === String(callId));
       if (found) callback(found);
       return () => {
@@ -505,14 +557,19 @@
           set.delete(callback);
           if (set.size === 0) _singleCallListeners.delete(callId);
         }
+        scheduleNextSync();
       };
     },
     onCallsChange(callback) {
       if (callback) {
         _callsListeners.add(callback);
         callback(_cachedCalls);
+        scheduleNextSync();
       }
-      return () => _callsListeners.delete(callback);
+      return () => {
+        _callsListeners.delete(callback);
+        scheduleNextSync();
+      };
     },
     updateCallStatus(callId, status, waiterId, callback) {
       if (typeof waiterId === "function") {
@@ -595,6 +652,7 @@
         _singleOrderListeners.set(orderId, /* @__PURE__ */ new Set());
       }
       _singleOrderListeners.get(orderId).add(callback);
+      scheduleNextSync();
       const found = _cachedOrders.find((o) => String(o.id) === String(orderId));
       if (found) callback(found);
       return () => {
@@ -603,14 +661,19 @@
           set.delete(callback);
           if (set.size === 0) _singleOrderListeners.delete(orderId);
         }
+        scheduleNextSync();
       };
     },
     onPreOrdersChange(callback) {
       if (callback) {
         _ordersListeners.add(callback);
         callback(_cachedOrders);
+        scheduleNextSync();
       }
-      return () => _ordersListeners.delete(callback);
+      return () => {
+        _ordersListeners.delete(callback);
+        scheduleNextSync();
+      };
     },
     updatePreOrderStatus(orderId, status, waiterId, callback) {
       if (typeof waiterId === "function") {
