@@ -268,7 +268,7 @@ async function handleFcmRequest(request, env) {
                             icon: "/images/android-chrome-192x192.png",
                             badge: "/images/android-chrome-192x192.png",
                             vibrate: [500, 200, 500, 200, 1000],
-                            tag: `waiter-${type}-${tableId || Date.now()}`,
+                            tag: docId ? String(docId) : `waiter-${type}-${tableId || Date.now()}`,
                             renotify: true,
                             requireInteraction: true
                         }

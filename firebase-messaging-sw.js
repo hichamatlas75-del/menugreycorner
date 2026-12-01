@@ -3,8 +3,8 @@
 // Reçoit les notifications Push en arrière-plan (application et écran fermés)
 // ============================================================================
 
-const SW_VERSION = "fcm-sw-v7.0";
-const CACHE_NAME = "waiter-cache-v7";
+const SW_VERSION = "fcm-sw-v7.1";
+const CACHE_NAME = "waiter-cache-v7.1";
 
 // 1. Chargement des bibliothèques officielles Firebase compat
 importScripts("https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js");
@@ -89,6 +89,34 @@ self.addEventListener("fetch", (event) => {
     );
 });
 
+function cancelAlertNotifications(targetId) {
+    const closePromise = self.registration.getNotifications().then((notifications) => {
+        notifications.forEach((n) => {
+            const nData = (n && n.data) || {};
+            const nDocId = nData.docId || nData.orderId || nData.callId || "";
+            const matches = !targetId || targetId === "all"
+                || n.tag === targetId
+                || (nDocId && String(nDocId) === String(targetId))
+                || n.tag === "pending_reminder"
+                || n.tag === "waiter-fcm-alert"
+                || (!nDocId && n.tag && n.tag.startsWith("waiter-"));
+            if (matches) {
+                n.close();
+            }
+        });
+    }).catch(() => {});
+
+    const notifyClientsPromise = self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+        clients.forEach((client) => {
+            try {
+                client.postMessage({ type: "CANCEL_ALERT", docId: targetId || "all" });
+            } catch (e) {}
+        });
+    }).catch(() => {});
+
+    return Promise.all([closePromise, notifyClientsPromise]);
+}
+
 // ── RÉCEPTION DES NOTIFICATIONS FCM EN ARRIÈRE-PLAN ──────────────────────────
 // S'exécute lorsque l'application ou l'écran du smartphone sont ÉTEINTS / FERMÉS
 if (messaging) {
@@ -97,14 +125,8 @@ if (messaging) {
 
         // Si c'est une demande d'annulation d'alerte (un serveur a validé)
         if (payload.data && (payload.data.type === "CANCEL_ALERT" || payload.data.type === "DISMISS")) {
-            const targetId = payload.data.docId || payload.data.callId || payload.data.orderId;
-            return self.registration.getNotifications().then((notifications) => {
-                notifications.forEach((n) => {
-                    if (!targetId || n.tag === targetId || targetId === "all" || n.tag === "pending_reminder") {
-                        n.close();
-                    }
-                });
-            });
+            const targetId = payload.data.docId || payload.data.orderId || payload.data.callId || "all";
+            return cancelAlertNotifications(targetId);
         }
 
         const title = (payload.notification && payload.notification.title)
@@ -115,12 +137,15 @@ if (messaging) {
             || (payload.data && payload.data.body)
             || "Un client a besoin de votre attention.";
 
+        const notifTag = (payload.data && (payload.data.docId || payload.data.orderId || payload.data.callId || payload.data.tag))
+            || "waiter-fcm-alert";
+
         const options = {
             body: body,
             icon: "/images/android-chrome-192x192.png",
             badge: "/images/android-chrome-192x192.png",
             vibrate: [500, 200, 500, 200, 1000],
-            tag: (payload.data && (payload.data.callId || payload.data.tag)) || "waiter-fcm-alert",
+            tag: notifTag,
             renotify: true,
             requireInteraction: true,
             actions: [
@@ -155,26 +180,19 @@ self.addEventListener("push", (event) => {
 
     // Si annulation d'alerte
     if (payload.type === "CANCEL_ALERT" || payload.type === "DISMISS") {
-        const targetId = payload.docId || payload.callId || payload.orderId;
-        return event.waitUntil(
-            self.registration.getNotifications().then((notifications) => {
-                notifications.forEach((n) => {
-                    if (!targetId || n.tag === targetId || targetId === "all" || n.tag === "pending_reminder") {
-                        n.close();
-                    }
-                });
-            })
-        );
+        const targetId = payload.docId || payload.orderId || payload.callId || "all";
+        return event.waitUntil(cancelAlertNotifications(targetId));
     }
 
     const title = payload.title || "🔔 Grey Corner — Serveur";
     const body = payload.body || "Nouvelle notification client.";
+    const notifTag = payload.docId || payload.orderId || payload.callId || payload.tag || "waiter-push-alert";
     const options = {
         body: body,
         icon: "/images/android-chrome-192x192.png",
         badge: "/images/android-chrome-192x192.png",
         vibrate: [500, 200, 500, 200, 1000],
-        tag: payload.tag || "waiter-push-alert",
+        tag: notifTag,
         renotify: true,
         requireInteraction: true,
         data: {

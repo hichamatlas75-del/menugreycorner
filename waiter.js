@@ -315,6 +315,19 @@ async function registerFcmToken(swReg, showSuccessFeedback = false) {
         }
 
         const messaging = firebase.messaging();
+        if (!window._fcmForegroundListenerRegistered) {
+            window._fcmForegroundListenerRegistered = true;
+            messaging.onMessage((payload) => {
+                const data = (payload && payload.data) || {};
+                if (data.type === "CANCEL_ALERT" || data.type === "DISMISS") {
+                    const targetId = data.docId || data.orderId || data.callId || "all";
+                    stopAlertRinging(targetId);
+                    if (typeof dbService !== "undefined" && typeof dbService.syncNow === "function") {
+                        dbService.syncNow(false);
+                    }
+                }
+            });
+        }
         const DEFAULT_VAPID_KEY = "BO5FSWfM-nUZt6OZV4uGCbTmEi_dErg_FCVW52oxYi8Y__v0dBreH3KTY1Eo4NjzhZ83g09dESoSlegDI3vBH1I";
         let vapidKey = localStorage.getItem("fcm_vapid_key") || window.FIREBASE_VAPID_KEY || DEFAULT_VAPID_KEY;
 
@@ -634,13 +647,35 @@ function stopAlertRinging(id) {
         navigator.serviceWorker.ready.then(reg => {
             reg.getNotifications().then(notifications => {
                 notifications.forEach(n => {
-                    if (!id || n.tag === id || id === "all" || n.tag === "pending_reminder") {
+                    const nData = (n && n.data) || {};
+                    const nDocId = nData.docId || nData.orderId || nData.callId || "";
+                    const matchesId = !id || id === "all"
+                        || n.tag === id
+                        || (nDocId && String(nDocId) === String(id))
+                        || n.tag === "pending_reminder"
+                        || n.tag === "waiter-fcm-alert"
+                        || (!nDocId && n.tag && n.tag.startsWith("waiter-"));
+                    if (matchesId) {
                         n.close();
                     }
                 });
             }).catch(() => {});
         }).catch(() => {});
     }
+}
+
+// Écouter les messages CANCEL_ALERT relayés par le Service Worker FCM
+if (typeof navigator !== "undefined" && navigator.serviceWorker) {
+    navigator.serviceWorker.addEventListener("message", (event) => {
+        const msg = event && event.data;
+        if (!msg) return;
+        if (msg.type === "CANCEL_ALERT" || msg.type === "DISMISS") {
+            stopAlertRinging(msg.docId || "all");
+            if (typeof dbService !== "undefined" && typeof dbService.syncNow === "function") {
+                dbService.syncNow(false);
+            }
+        }
+    });
 }
 
 // ============================================================================
