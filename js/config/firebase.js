@@ -325,13 +325,46 @@ const _singleOrderListeners = new Map(); // orderId -> Set of callbacks
 
 let _isSyncing = false;
 let _syncIntervalId = null;
+let _lastFullSyncAt = 0;
+const FULL_SYNC_INTERVAL_MS = 60 * 1000;
 
-async function syncNow() {
+function hasRealtimeListeners() {
+    return (
+        _callsListeners.size > 0 ||
+        _ordersListeners.size > 0 ||
+        _tablesListeners.size > 0 ||
+        _singleCallListeners.size > 0 ||
+        _singleOrderListeners.size > 0
+    );
+}
+
+async function syncFreezeOnly() {
     if (_isSyncing) return;
     _isSyncing = true;
     try {
-        const data = await apiFetch("/sync");
+        const data = await apiFetch("/system/freeze");
+        if (data && data.success && typeof data.frozen === "boolean") {
+            _cachedFrozen = data.frozen;
+            setLocalCollection("system_config", { frozen: _cachedFrozen });
+            _freezeListeners.forEach(cb => { try { cb(_cachedFrozen); } catch(e) {} });
+        }
+    } catch (err) {
+        console.warn("D1 Freeze Sync error:", err);
+    } finally {
+        _isSyncing = false;
+    }
+}
+
+async function syncNow(forceFull = false) {
+    if (_isSyncing) return;
+    _isSyncing = true;
+    try {
+        const now = Date.now();
+        const shouldFetchFull = forceFull || (now - _lastFullSyncAt >= FULL_SYNC_INTERVAL_MS);
+        const data = await apiFetch(shouldFetchFull ? "/sync" : "/sync?scope=live");
         if (data && data.success) {
+            if (shouldFetchFull) _lastFullSyncAt = now;
+
             // 1. Appels
             if (Array.isArray(data.calls)) {
                 _cachedCalls = data.calls;
@@ -408,13 +441,24 @@ function scheduleNextSync() {
     if (_syncTimeoutId) clearTimeout(_syncTimeoutId);
     if (typeof window === "undefined") return;
 
+    const realtime = hasRealtimeListeners();
+    if (!realtime) {
+        // Visiteur simple sur le menu QR : inutile d'interroger /sync toutes les 2 secondes
+        _syncTimeoutId = setTimeout(async () => {
+            if (!document.hidden && _freezeListeners.size > 0) {
+                await syncFreezeOnly();
+            }
+            scheduleNextSync();
+        }, 60000);
+        return;
+    }
+
     const hasPending = (_cachedCalls || []).some(c => c.status === "pending") || (_cachedOrders || []).some(o => o.status === "pending");
-    // Si un appel ou commande est en attente, rafraîchir à 1200ms pour couper immédiatement la sonnerie dès validation par un collègue
-    const delay = hasPending ? 1200 : 2500;
+    const delay = hasPending ? 2500 : 5000;
 
     _syncTimeoutId = setTimeout(async () => {
         if (!document.hidden) {
-            await syncNow();
+            await syncNow(false);
             if (_allMembersListeners.size > 0) await syncMembersNow();
         }
         scheduleNextSync();
@@ -423,28 +467,40 @@ function scheduleNextSync() {
 
 function startSyncLoop() {
     if (typeof window === "undefined") return;
-    syncNow();
+    if (hasRealtimeListeners()) {
+        syncNow(true);
+    } else {
+        syncFreezeOnly();
+    }
     scheduleNextSync();
 
     // Réveil immédiat dès que l'utilisateur déverrouille son téléphone ou revient sur l'onglet
     document.addEventListener("visibilitychange", () => {
         if (!document.hidden) {
-            syncNow();
-            syncMembersNow();
+            if (hasRealtimeListeners()) {
+                syncNow(true);
+            } else if (_freezeListeners.size > 0) {
+                syncFreezeOnly();
+            }
+            if (_allMembersListeners.size > 0) syncMembersNow();
             scheduleNextSync();
         }
     });
 
     window.addEventListener("online", () => {
-        syncNow();
-        syncMembersNow();
+        if (hasRealtimeListeners()) {
+            syncNow(true);
+        } else if (_freezeListeners.size > 0) {
+            syncFreezeOnly();
+        }
+        if (_allMembersListeners.size > 0) syncMembersNow();
         scheduleNextSync();
     });
 }
 
 // ── SERVICE GLOBAL : DBSERVICE ──────────────────────────────────────────────
 export const dbService = {
-    syncNow() { return syncNow(); },
+    syncNow(forceFull = true) { return syncNow(forceFull); },
     syncMembersNow() { return syncMembersNow(); },
     isCloud() { return true; },
     getWaiters(callback) { return this.onWaitersChange(callback); },
@@ -521,6 +577,7 @@ export const dbService = {
             _singleCallListeners.set(callId, new Set());
         }
         _singleCallListeners.get(callId).add(callback);
+        scheduleNextSync();
 
         const found = _cachedCalls.find(c => String(c.id) === String(callId));
         if (found) callback(found);
@@ -531,6 +588,7 @@ export const dbService = {
                 set.delete(callback);
                 if (set.size === 0) _singleCallListeners.delete(callId);
             }
+            scheduleNextSync();
         };
     },
 
@@ -538,8 +596,12 @@ export const dbService = {
         if (callback) {
             _callsListeners.add(callback);
             callback(_cachedCalls);
+            scheduleNextSync();
         }
-        return () => _callsListeners.delete(callback);
+        return () => {
+            _callsListeners.delete(callback);
+            scheduleNextSync();
+        };
     },
 
     updateCallStatus(callId, status, waiterId, callback) {
@@ -631,6 +693,7 @@ export const dbService = {
             _singleOrderListeners.set(orderId, new Set());
         }
         _singleOrderListeners.get(orderId).add(callback);
+        scheduleNextSync();
 
         const found = _cachedOrders.find(o => String(o.id) === String(orderId));
         if (found) callback(found);
@@ -641,6 +704,7 @@ export const dbService = {
                 set.delete(callback);
                 if (set.size === 0) _singleOrderListeners.delete(orderId);
             }
+            scheduleNextSync();
         };
     },
 
@@ -648,8 +712,12 @@ export const dbService = {
         if (callback) {
             _ordersListeners.add(callback);
             callback(_cachedOrders);
+            scheduleNextSync();
         }
-        return () => _ordersListeners.delete(callback);
+        return () => {
+            _ordersListeners.delete(callback);
+            scheduleNextSync();
+        };
     },
 
     updatePreOrderStatus(orderId, status, waiterId, callback) {

@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS waiters_calls (
     completedAt TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_calls_status ON waiters_calls(status, createdAt);
+CREATE INDEX IF NOT EXISTS idx_calls_createdAt ON waiters_calls(createdAt);
 CREATE INDEX IF NOT EXISTS idx_calls_table ON waiters_calls(tableNum);
 
 -- 3. Précommandes reçues depuis le menu QR
@@ -48,6 +49,7 @@ CREATE TABLE IF NOT EXISTS pre_orders (
     completedAt TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_orders_status ON pre_orders(status, createdAt);
+CREATE INDEX IF NOT EXISTS idx_orders_createdAt ON pre_orders(createdAt);
 CREATE INDEX IF NOT EXISTS idx_orders_table ON pre_orders(tableNum);
 
 -- 4. Membres du Club Fidélité Grey Corner (500 pts = 1 consommation)

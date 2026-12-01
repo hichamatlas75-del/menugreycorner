@@ -203,6 +203,87 @@ function dispatchFcmNotification(context, type, title, body, tableId, docId) {
 // Initialisation automatique et résiliente des tables D1
 let isDbInitialized = false;
 
+// ── CACHE EN MÉMOIRE (ISOLATE) POUR RÉDUIRE LES LECTURES D1 ─────────────────
+// Évite de relire les 57 tables et system_config des dizaines de milliers de fois/jour.
+const STATIC_CACHE_TTL_MS = 60 * 1000; // 60s pour tables & system_config (invalidé immédiatement à chaque écriture)
+const LIVE_CACHE_TTL_MS = 2000;        // 2s pour calls & pre_orders (déduplique les polls simultanés des serveurs)
+
+let _staticCache = null; // { tables, frozen, loyaltyConfig, expiresAt }
+let _liveCache = null;   // { calls, orders, expiresAt }
+
+function invalidateStaticCache() {
+    _staticCache = null;
+}
+
+function invalidateLiveCache() {
+    _liveCache = null;
+}
+
+async function getStaticDataCached(db) {
+    const now = Date.now();
+    if (_staticCache && now < _staticCache.expiresAt) {
+        return _staticCache;
+    }
+
+    const tablesStmt = db.prepare("SELECT * FROM tables ORDER BY id ASC");
+    const configStmt = db.prepare("SELECT * FROM system_config");
+    const [tablesRes, configRes] = await db.batch([tablesStmt, configStmt]);
+
+    const tablesObj = {};
+    (tablesRes.results || []).forEach(t => {
+        tablesObj[t.id] = { tableNumber: t.id, zone: t.zone, assignedTo: t.assignedTo || "", status: t.status || "libre" };
+    });
+
+    let frozen = false;
+    let loyaltyConfig = { rewardThreshold: 500, welcomeBonus: 20, pointsPerDH: 1 };
+    (configRes.results || []).forEach(c => {
+        if (c.key === "system_frozen") frozen = (c.value === "true");
+        if (c.key === "loyalty_config") {
+            try { loyaltyConfig = JSON.parse(c.value); } catch(e) {}
+        }
+    });
+
+    _staticCache = {
+        tables: tablesObj,
+        frozen,
+        loyaltyConfig,
+        expiresAt: now + STATIC_CACHE_TTL_MS
+    };
+    return _staticCache;
+}
+
+async function getLiveDataCached(db) {
+    const now = Date.now();
+    if (_liveCache && now < _liveCache.expiresAt) {
+        return _liveCache;
+    }
+
+    // Toujours conserver les demandes en attente, même si le restaurant en reçoit
+    // davantage que le volume de commandes récentes affiché normalement.
+    const recentCutoff = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+    const callsStmt = db.prepare("SELECT * FROM waiters_calls WHERE status = 'pending' OR createdAt >= ? ORDER BY createdAt DESC").bind(recentCutoff);
+    const ordersStmt = db.prepare("SELECT * FROM pre_orders WHERE status = 'pending' OR createdAt >= ? ORDER BY createdAt DESC").bind(recentCutoff);
+    const [callsRes, ordersRes] = await db.batch([callsStmt, ordersStmt]);
+
+    const parsedOrders = (ordersRes.results || []).map(o => {
+        let items = [];
+        try { items = typeof o.items === "string" ? JSON.parse(o.items) : o.items; } catch(e) {}
+        return { ...o, table: o.tableNum, items, loyaltyCredited: Boolean(o.loyaltyCredited) };
+    });
+
+    const parsedCalls = (callsRes.results || []).map(c => ({
+        ...c,
+        table: c.tableNum
+    }));
+
+    _liveCache = {
+        calls: parsedCalls,
+        orders: parsedOrders,
+        expiresAt: now + LIVE_CACHE_TTL_MS
+    };
+    return _liveCache;
+}
+
 const DB_SCHEMA_STATEMENTS = [
     `CREATE TABLE IF NOT EXISTS tables (
         id INTEGER PRIMARY KEY,
@@ -226,6 +307,7 @@ const DB_SCHEMA_STATEMENTS = [
         completedAt TEXT
     )`,
     `CREATE INDEX IF NOT EXISTS idx_calls_status ON waiters_calls(status, createdAt)`,
+    `CREATE INDEX IF NOT EXISTS idx_calls_createdAt ON waiters_calls(createdAt)`,
     `CREATE TABLE IF NOT EXISTS pre_orders (
         id TEXT PRIMARY KEY,
         tableNum INTEGER NOT NULL,
@@ -243,6 +325,7 @@ const DB_SCHEMA_STATEMENTS = [
         completedAt TEXT
     )`,
     `CREATE INDEX IF NOT EXISTS idx_orders_status ON pre_orders(status, createdAt)`,
+    `CREATE INDEX IF NOT EXISTS idx_orders_createdAt ON pre_orders(createdAt)`,
     `CREATE TABLE IF NOT EXISTS loyalty_members (
         phone TEXT PRIMARY KEY,
         firstName TEXT NOT NULL,
@@ -276,29 +359,42 @@ const DB_SCHEMA_STATEMENTS = [
 async function ensureDb(db) {
     if (isDbInitialized) return;
     try {
+        // Vérification rapide (1 seule lecture) : évite de relancer les 60+ requêtes DDL/seed à chaque cold start
+        const idxCheck = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_orders_createdAt'").first();
+        if (idxCheck) {
+            isDbInitialized = true;
+            return;
+        }
+
         for (const sql of DB_SCHEMA_STATEMENTS) {
             await db.prepare(sql).run();
         }
 
-        // Peupler les 57 tables complètes (Salle: 101-115, Loge: 201-219, Terrasse: 301-323)
-        const defaultTables = [];
-        for (let i = 101; i <= 115; i++) defaultTables.push({ id: i, zone: "salle" });
-        for (let i = 201; i <= 219; i++) defaultTables.push({ id: i, zone: "loge" });
-        for (let i = 301; i <= 323; i++) defaultTables.push({ id: i, zone: "terrasse" });
+        // Ne peupler les 57 tables que si la table est vide
+        const hasTable = await db.prepare("SELECT 1 FROM tables LIMIT 1").first();
+        if (!hasTable) {
+            const defaultTables = [];
+            for (let i = 101; i <= 115; i++) defaultTables.push({ id: i, zone: "salle" });
+            for (let i = 201; i <= 219; i++) defaultTables.push({ id: i, zone: "loge" });
+            for (let i = 301; i <= 323; i++) defaultTables.push({ id: i, zone: "terrasse" });
 
-        const inserts = defaultTables.map(t => 
-            db.prepare("INSERT OR IGNORE INTO tables (id, zone, assignedTo, status, active) VALUES (?, ?, '', 'libre', 1)")
-              .bind(t.id, t.zone)
-        );
-        await db.batch(inserts);
+            const inserts = defaultTables.map(t =>
+                db.prepare("INSERT OR IGNORE INTO tables (id, zone, assignedTo, status, active) VALUES (?, ?, '', 'libre', 1)")
+                  .bind(t.id, t.zone)
+            );
+            await db.batch(inserts);
+        }
 
-        // Configuration par défaut
-        await db.prepare("INSERT OR IGNORE INTO system_config (key, value, updatedAt) VALUES (?, ?, ?)")
-            .bind("loyalty_config", JSON.stringify({ rewardThreshold: 500, welcomeBonus: 20, pointsPerDH: 1 }), new Date().toISOString())
-            .run();
-        await db.prepare("INSERT OR IGNORE INTO system_config (key, value, updatedAt) VALUES (?, ?, ?)")
-            .bind("system_frozen", "false", new Date().toISOString())
-            .run();
+        // Configuration par défaut uniquement si absente
+        const hasConfig = await db.prepare("SELECT 1 FROM system_config LIMIT 1").first();
+        if (!hasConfig) {
+            await db.prepare("INSERT OR IGNORE INTO system_config (key, value, updatedAt) VALUES (?, ?, ?)")
+                .bind("loyalty_config", JSON.stringify({ rewardThreshold: 500, welcomeBonus: 20, pointsPerDH: 1 }), new Date().toISOString())
+                .run();
+            await db.prepare("INSERT OR IGNORE INTO system_config (key, value, updatedAt) VALUES (?, ?, ?)")
+                .bind("system_frozen", "false", new Date().toISOString())
+                .run();
+        }
 
         isDbInitialized = true;
     } catch (e) {
@@ -372,50 +468,26 @@ export async function onRequest(context) {
 
         // ── 1. SYNCHRONISATION TEMPS RÉEL (Pour serveurs & admin) ────────────
         if (path === "sync" && request.method === "GET") {
-            // Toujours conserver les demandes en attente, même si le restaurant en reçoit
-            // davantage que le volume de commandes récentes affiché normalement.
-            const recentCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-            const callsStmt = db.prepare("SELECT * FROM waiters_calls WHERE status = 'pending' OR createdAt >= ? ORDER BY createdAt DESC").bind(recentCutoff);
-            const ordersStmt = db.prepare("SELECT * FROM pre_orders WHERE status = 'pending' OR createdAt >= ? ORDER BY createdAt DESC").bind(recentCutoff);
-            // Récupère toutes les tables
-            const tablesStmt = db.prepare("SELECT * FROM tables ORDER BY id ASC");
-            // Récupère la config
-            const configStmt = db.prepare("SELECT * FROM system_config");
+            const scope = (url.searchParams.get("scope") || "full").toLowerCase();
+            const live = await getLiveDataCached(db);
 
-            const [callsRes, ordersRes, tablesRes, configRes] = await db.batch([callsStmt, ordersStmt, tablesStmt, configStmt]);
+            if (scope === "live") {
+                return jsonResponse({
+                    success: true,
+                    calls: live.calls,
+                    orders: live.orders,
+                    serverTime: new Date().toISOString()
+                });
+            }
 
-            const tablesObj = {};
-            (tablesRes.results || []).forEach(t => {
-                tablesObj[t.id] = { tableNumber: t.id, zone: t.zone, assignedTo: t.assignedTo || "", status: t.status || "libre" };
-            });
-
-            const parsedOrders = (ordersRes.results || []).map(o => {
-                let items = [];
-                try { items = typeof o.items === "string" ? JSON.parse(o.items) : o.items; } catch(e) {}
-                return { ...o, table: o.tableNum, items, loyaltyCredited: Boolean(o.loyaltyCredited) };
-            });
-
-            const parsedCalls = (callsRes.results || []).map(c => ({
-                ...c,
-                table: c.tableNum
-            }));
-
-            let frozen = false;
-            let loyaltyConfig = { rewardThreshold: 500, welcomeBonus: 20, pointsPerDH: 1 };
-            (configRes.results || []).forEach(c => {
-                if (c.key === "system_frozen") frozen = (c.value === "true");
-                if (c.key === "loyalty_config") {
-                    try { loyaltyConfig = JSON.parse(c.value); } catch(e) {}
-                }
-            });
-
+            const stat = await getStaticDataCached(db);
             return jsonResponse({
                 success: true,
-                calls: parsedCalls,
-                orders: parsedOrders,
-                tables: tablesObj,
-                frozen,
-                loyaltyConfig,
+                calls: live.calls,
+                orders: live.orders,
+                tables: stat.tables,
+                frozen: stat.frozen,
+                loyaltyConfig: stat.loyaltyConfig,
                 serverTime: new Date().toISOString()
             });
         }
@@ -483,6 +555,7 @@ export async function onRequest(context) {
                 const label = note.includes("Jus") ? "🍹 Jus Offert (1000 pts)" : (note.includes("Boisson") ? "☕ Boisson Offerte (500 pts)" : (typeLabels[type] || "Appel"));
                 dispatchFcmNotification(context, "CALL", `🔔 ${label} : Table ${tableNum} (${zoneName})`, note || `Assistance demandée`, tableNum, id);
 
+                invalidateLiveCache();
                 return jsonResponse({ success: true, id, call: { id, table: tableNum, type, status: "pending", createdAt } });
             }
 
@@ -512,6 +585,7 @@ export async function onRequest(context) {
                         .bind(status, callId).run();
                 }
 
+                invalidateLiveCache();
                 return jsonResponse({ success: true, id: callId, status });
             }
         }
@@ -652,6 +726,7 @@ export async function onRequest(context) {
                 } catch(e) {}
                 dispatchFcmNotification(context, "PRE_ORDER", `👨‍🍳 Nouvelle Précommande : Table ${tableNum} (${zoneName})`, `${itemsSummary}Total : ${totalPrice} MAD`, tableNum, id);
 
+                invalidateLiveCache();
                 return jsonResponse({ success: true, id, order: { id, table: tableNum, totalPrice, status: "pending", createdAt } });
             }
 
@@ -686,6 +761,7 @@ export async function onRequest(context) {
                     }
                 }
 
+                invalidateLiveCache();
                 return jsonResponse({ success: true, id: orderId });
             }
         }
@@ -694,12 +770,8 @@ export async function onRequest(context) {
         if (segments[0] === "tables") {
             // GET /api/tables
             if (request.method === "GET") {
-                const { results } = await db.prepare("SELECT * FROM tables ORDER BY id ASC").all();
-                const tablesObj = {};
-                (results || []).forEach(t => {
-                    tablesObj[t.id] = { tableNumber: t.id, zone: t.zone, assignedTo: t.assignedTo || "", status: t.status || "libre" };
-                });
-                return jsonResponse({ success: true, tables: tablesObj });
+                const stat = await getStaticDataCached(db);
+                return jsonResponse({ success: true, tables: stat.tables });
             }
 
             // POST ou PATCH /api/tables/:id
@@ -713,6 +785,7 @@ export async function onRequest(context) {
                 await db.prepare("UPDATE tables SET assignedTo = ?, status = ?, updatedAt = ? WHERE id = ?")
                     .bind(assignedTo, status, now, tableId).run();
 
+                invalidateStaticCache();
                 return jsonResponse({ success: true, tableId, assignedTo, status });
             }
         }
@@ -1107,12 +1180,8 @@ export async function onRequest(context) {
             // F. Réglages Fidélité (/api/loyalty/settings)
             if (sub === "settings") {
                 if (request.method === "GET") {
-                    const row = await db.prepare("SELECT value FROM system_config WHERE key = 'loyalty_config'").first();
-                    let settings = { rewardThreshold: 500, welcomeBonus: 20, pointsPerDH: 1 };
-                    if (row && row.value) {
-                        try { settings = JSON.parse(row.value); } catch(e) {}
-                    }
-                    return jsonResponse({ success: true, settings });
+                    const stat = await getStaticDataCached(db);
+                    return jsonResponse({ success: true, settings: stat.loyaltyConfig });
                 }
                 if (request.method === "POST") {
                     if (!verifyAdmin(request, env)) {
@@ -1122,6 +1191,7 @@ export async function onRequest(context) {
                     const now = new Date().toISOString();
                     await db.prepare("INSERT OR REPLACE INTO system_config (key, value, updatedAt) VALUES ('loyalty_config', ?, ?)")
                         .bind(JSON.stringify(body), now).run();
+                    invalidateStaticCache();
                     return jsonResponse({ success: true, settings: body });
                 }
             }
@@ -1243,8 +1313,8 @@ export async function onRequest(context) {
             const sub = segments[1];
             if (sub === "freeze") {
                 if (request.method === "GET") {
-                    const row = await db.prepare("SELECT value FROM system_config WHERE key = 'system_frozen'").first();
-                    return jsonResponse({ success: true, frozen: row ? row.value === "true" : false });
+                    const stat = await getStaticDataCached(db);
+                    return jsonResponse({ success: true, frozen: stat.frozen });
                 }
                 if (request.method === "POST") {
                     if (!verifyAdmin(request, env)) {
@@ -1255,6 +1325,7 @@ export async function onRequest(context) {
                     const now = new Date().toISOString();
                     await db.prepare("INSERT OR REPLACE INTO system_config (key, value, updatedAt) VALUES ('system_frozen', ?, ?)")
                         .bind(frozenStr, now).run();
+                    invalidateStaticCache();
                     return jsonResponse({ success: true, frozen: body.frozen === true });
                 }
             }
@@ -1266,6 +1337,7 @@ export async function onRequest(context) {
                 const cutoff = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
                 await db.prepare("DELETE FROM waiters_calls WHERE createdAt < ? AND status IN ('completed', 'cancelled')").bind(cutoff).run();
                 await db.prepare("DELETE FROM pre_orders WHERE createdAt < ? AND status IN ('completed', 'cancelled')").bind(cutoff).run();
+                invalidateLiveCache();
                 return jsonResponse({ success: true, message: "Purger des données de plus de 24h effectuée." });
             }
         }

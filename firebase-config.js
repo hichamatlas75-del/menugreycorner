@@ -315,13 +315,19 @@ function getVipTier(points) {
 
     let _isSyncing = false;
     let _syncIntervalId = null;
+    let _lastFullSyncAt = 0;
+    const FULL_SYNC_INTERVAL_MS = 60 * 1000;
 
-    async function syncNow() {
+    async function syncNow(forceFull = false) {
         if (_isSyncing) return;
         _isSyncing = true;
         try {
-            const data = await apiFetch("/sync");
+            const now = Date.now();
+            const shouldFetchFull = forceFull || (now - _lastFullSyncAt >= FULL_SYNC_INTERVAL_MS);
+            const data = await apiFetch(shouldFetchFull ? "/sync" : "/sync?scope=live");
             if (data && data.success) {
+                if (shouldFetchFull) _lastFullSyncAt = now;
+
                 // 1. Appels
                 if (Array.isArray(data.calls)) {
                     _cachedCalls = data.calls;
@@ -398,12 +404,12 @@ function getVipTier(points) {
         if (typeof window === "undefined") return;
 
         const hasPending = (_cachedCalls || []).some(c => c.status === "pending") || (_cachedOrders || []).some(o => o.status === "pending");
-        // Si un appel ou commande est en attente, rafraîchir à 1200ms pour couper immédiatement la sonnerie dès validation par un collègue
-        const delay = hasPending ? 1200 : 2500;
+        // 2.5s si alerte en cours pour couper rapidement la sonnerie, 6s au repos pour préserver le quota D1
+        const delay = hasPending ? 2500 : 6000;
 
         _syncTimeoutId = setTimeout(async () => {
             if (!document.hidden) {
-                await syncNow();
+                await syncNow(false);
                 if (_allMembersListeners.size > 0) await syncMembersNow();
             }
             scheduleNextSync();
@@ -412,26 +418,26 @@ function getVipTier(points) {
 
     function startSyncLoop() {
         if (typeof window === "undefined") return;
-        syncNow();
+        syncNow(true);
         scheduleNextSync();
 
         document.addEventListener("visibilitychange", () => {
             if (!document.hidden) {
-                syncNow();
-                syncMembersNow();
+                syncNow(true);
+                if (_allMembersListeners.size > 0) syncMembersNow();
                 scheduleNextSync();
             }
         });
 
         window.addEventListener("online", () => {
-            syncNow();
-            syncMembersNow();
+            syncNow(true);
+            if (_allMembersListeners.size > 0) syncMembersNow();
             scheduleNextSync();
         });
     }
 
     const dbService = {
-        syncNow() { return syncNow(); },
+        syncNow(forceFull = true) { return syncNow(forceFull); },
         syncMembersNow() { return syncMembersNow(); },
         isCloud() { return true; },
         getWaiters(callback) { return this.onWaitersChange(callback); },
@@ -461,7 +467,7 @@ function getVipTier(points) {
             }
             apiFetch(`/tables/${numId}`, "PATCH", { assignedTo: waiterId })
                 .then(res => {
-                    syncNow();
+                    syncNow(true);
                     if (callback) callback(res ? res.success !== false : true);
                 })
                 .catch(() => {
@@ -677,7 +683,7 @@ function getVipTier(points) {
 
             apiFetch("/system/freeze", "POST", { frozen: _cachedFrozen })
                 .then(res => {
-                    syncNow();
+                    syncNow(true);
                     if (callback) callback(res ? res.success !== false : true);
                 })
                 .catch(err => {
