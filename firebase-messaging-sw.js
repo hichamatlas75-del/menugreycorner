@@ -3,8 +3,8 @@
 // Reçoit les notifications Push en arrière-plan (application et écran fermés)
 // ============================================================================
 
-const SW_VERSION = "fcm-sw-v7.2";
-const CACHE_NAME = "waiter-cache-v7.2";
+const SW_VERSION = "fcm-sw-v7.3";
+const CACHE_NAME = "waiter-cache-v7.3";
 
 // 1. Chargement des bibliothèques officielles Firebase compat
 importScripts("https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js");
@@ -45,7 +45,10 @@ const STATIC_ASSETS = [
     "/firebase-config.js",
     "/images/logo-gold.png",
     "/images/android-chrome-192x192.png",
-    "/images/android-chrome-512x512.png"
+    "/images/android-chrome-512x512.png",
+    "/sounds/call_alert.mp3",
+    "/sounds/order_alert.mp3",
+    "/sounds/urgent_alert.mp3"
 ];
 
 self.addEventListener("install", (event) => {

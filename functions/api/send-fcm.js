@@ -248,7 +248,7 @@ async function handleFcmRequest(request, env) {
         const resolvedSound = isSilentEvent
             ? ""
             : String(sound || (isOrder ? "order_alert" : "call_alert")).trim();
-        const soundBaseUrl = String((env && env.WAITER_SOUND_BASE_URL) || "https://espace-serveurs-hub.pages.dev/sounds").replace(/\/+$/, "");
+        const soundBaseUrl = String((env && env.WAITER_SOUND_BASE_URL) || "https://menugreycorner.pages.dev/sounds").replace(/\/+$/, "");
         const resolvedSoundUrl = isSilentEvent
             ? ""
             : String(soundUrl || (resolvedSound ? `${soundBaseUrl}/${resolvedSound}.mp3` : "")).trim();

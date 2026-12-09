@@ -509,8 +509,13 @@ let isReconnecting = false;
 // AUDIO & VIBRATION (Synthesizer + Audio element + Haptic)
 // ============================================================================
 
-const alertChime = new Audio("https://assets.mixkit.co/active_storage/sfx/911/911-200.wav");
+const alertChime = new Audio("/sounds/call_alert.mp3");
 alertChime.volume = 1.0;
+const alertSounds = {
+    call: alertChime,
+    order: (() => { const a = new Audio("/sounds/order_alert.mp3"); a.volume = 1.0; return a; })(),
+    urgent: (() => { const a = new Audio("/sounds/urgent_alert.mp3"); a.volume = 1.0; return a; })()
+};
 
 let waiterAudioCtx = null;
 function getWaiterAudioContext() {
@@ -609,15 +614,23 @@ function triggerHapticVibrate() {
 }
 
 function playAlertSound(kind = "call") {
-    // Priorité au synthétiseur Web Audio (instantané, 100% hors-ligne, zéro superposition).
-    // Le fichier audio HTML5 ne sert qu'en secours si Web Audio est indisponible.
-    const synthPlayed = playSynthesizedChime(kind);
-    if (!synthPlayed && alertChime) {
-        alertChime.currentTime = 0;
-        alertChime.play().catch((e) => {
-            console.warn("🔊 Autoplay bloqué par le navigateur:", e);
-        });
+    const targetAudio = alertSounds[kind] || alertChime;
+    if (targetAudio) {
+        try {
+            Object.values(alertSounds).forEach(a => {
+                if (a && a !== targetAudio) { a.pause(); a.currentTime = 0; }
+            });
+            targetAudio.currentTime = 0;
+            const p = targetAudio.play();
+            if (p && typeof p.catch === "function") {
+                p.catch(() => {
+                    playSynthesizedChime(kind);
+                });
+            }
+            return;
+        } catch (e) {}
     }
+    playSynthesizedChime(kind);
 }
 
 function stopAlertRinging(id) {
@@ -628,10 +641,9 @@ function stopAlertRinging(id) {
     // 1. Stopper audio HTML5 & vibration uniquement s'il n'y a plus d'autre alerte pending
     if (shouldStopAll) {
         try {
-            if (alertChime) {
-                alertChime.pause();
-                alertChime.currentTime = 0;
-            }
+            Object.values(alertSounds).forEach(a => {
+                if (a) { a.pause(); a.currentTime = 0; }
+            });
         } catch(e) {}
 
         if (typeof navigator !== "undefined" && navigator.vibrate) {
