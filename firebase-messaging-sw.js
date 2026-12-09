@@ -3,8 +3,8 @@
 // Reçoit les notifications Push en arrière-plan (application et écran fermés)
 // ============================================================================
 
-const SW_VERSION = "fcm-sw-v7.1";
-const CACHE_NAME = "waiter-cache-v7.1";
+const SW_VERSION = "fcm-sw-v7.2";
+const CACHE_NAME = "waiter-cache-v7.2";
 
 // 1. Chargement des bibliothèques officielles Firebase compat
 importScripts("https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js");
@@ -90,26 +90,45 @@ self.addEventListener("fetch", (event) => {
 });
 
 function cancelAlertNotifications(targetId) {
+    const isCancelAll = !targetId || targetId === "all";
+    const targetStr = isCancelAll ? "all" : String(targetId);
+
     const closePromise = self.registration.getNotifications().then((notifications) => {
+        const genericNotifs = [];
+        let remainingSpecificCount = 0;
+
         notifications.forEach((n) => {
             const nData = (n && n.data) || {};
             const nDocId = nData.docId || nData.orderId || nData.callId || "";
-            const matches = !targetId || targetId === "all"
-                || n.tag === targetId
-                || (nDocId && String(nDocId) === String(targetId))
-                || n.tag === "pending_reminder"
+            const isGeneric = n.tag === "pending_reminder"
                 || n.tag === "waiter-fcm-alert"
                 || (!nDocId && n.tag && n.tag.startsWith("waiter-"));
-            if (matches) {
+
+            if (isCancelAll) {
                 n.close();
+                return;
+            }
+
+            const matchesTarget = n.tag === targetStr || (nDocId && String(nDocId) === targetStr);
+            if (matchesTarget) {
+                n.close();
+            } else if (isGeneric) {
+                genericNotifs.push(n);
+            } else {
+                remainingSpecificCount++;
             }
         });
+
+        // Ne fermer les rappels génériques que s'il ne reste plus aucune autre alerte spécifique ouverte
+        if (!isCancelAll && remainingSpecificCount === 0) {
+            genericNotifs.forEach((n) => n.close());
+        }
     }).catch(() => {});
 
     const notifyClientsPromise = self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
         clients.forEach((client) => {
             try {
-                client.postMessage({ type: "CANCEL_ALERT", docId: targetId || "all" });
+                client.postMessage({ type: "CANCEL_ALERT", docId: targetStr });
             } catch (e) {}
         });
     }).catch(() => {});

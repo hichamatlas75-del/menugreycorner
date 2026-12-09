@@ -134,34 +134,72 @@ async function getGoogleOAuth2Token(serviceAccount) {
     return tokenData.access_token;
 }
 
-// Récupère les tokens FCM enregistrés dans Firestore via l'API REST
+// Récupère les tokens FCM enregistrés dans Firestore via l'API REST (avec pagination complète)
 async function getActiveWaiterTokens(projectId, accessToken) {
-    const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/waiter_fcm_tokens`;
-    const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${accessToken}` }
-    });
+    const baseUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/waiter_fcm_tokens`;
+    const tokens = [];
+    let pageToken = "";
+    let pageCount = 0;
 
-    if (!res.ok) {
-        console.warn(`Firestore tokens read status: ${res.status}`);
-        return [];
+    while (pageCount < 20) {
+        pageCount++;
+        const url = `${baseUrl}?pageSize=100${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
+        const res = await fetch(url, {
+            headers: { Authorization: `Bearer ${accessToken}` }
+        });
+
+        if (!res.ok) {
+            console.warn(`Firestore tokens read status: ${res.status}`);
+            break;
+        }
+
+        const data = await res.json();
+        if (Array.isArray(data.documents)) {
+            data.documents.forEach((doc) => {
+                const fields = doc.fields || {};
+                const isActive = fields.active ? fields.active.booleanValue : true;
+                const token = fields.token ? fields.token.stringValue : null;
+                const platform = fields.platform ? fields.platform.stringValue : "";
+                const userAgent = fields.userAgent ? fields.userAgent.stringValue : "";
+                if (isActive && token) {
+                    tokens.push({ token, name: doc.name, platform, userAgent });
+                }
+            });
+        }
+
+        if (!data.nextPageToken) break;
+        pageToken = data.nextPageToken;
     }
 
-    const data = await res.json();
-    if (!data.documents || !Array.isArray(data.documents)) return [];
-
-    const tokens = [];
-    data.documents.forEach((doc) => {
-        const fields = doc.fields || {};
-        const isActive = fields.active ? fields.active.booleanValue : true;
-        const token = fields.token ? fields.token.stringValue : null;
-        const platform = fields.platform ? fields.platform.stringValue : "";
-        const userAgent = fields.userAgent ? fields.userAgent.stringValue : "";
-        if (isActive && token) {
-            tokens.push({ token, name: doc.name, platform, userAgent });
-        }
-    });
-
     return tokens;
+}
+
+// Désactive dans Firestore les tokens FCM expirés ou désenregistrés
+async function deactivateInvalidTokens(accessToken, failedDocs) {
+    if (!failedDocs || failedDocs.length === 0) return;
+    await Promise.all(
+        failedDocs.map(async ({ name, reason }) => {
+            if (!name) return;
+            try {
+                const url = `https://firestore.googleapis.com/v1/${name}?updateMask.fieldPaths=active&updateMask.fieldPaths=unregisterReason`;
+                await fetch(url, {
+                    method: "PATCH",
+                    headers: {
+                        Authorization: `Bearer ${accessToken}`,
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        fields: {
+                            active: { booleanValue: false },
+                            unregisterReason: { stringValue: String(reason || "invalid_or_expired") }
+                        }
+                    })
+                });
+            } catch (e) {
+                console.warn("Erreur désactivation token FCM obsolète:", name, e);
+            }
+        })
+    );
 }
 
 // Cœur du traitement de la requête FCM
@@ -179,7 +217,7 @@ async function handleFcmRequest(request, env) {
 
     try {
         const payload = await request.json();
-        const { type, title, body, tableId, docId } = payload;
+        const { type, title, body, tableId, docId, sound, soundUrl } = payload;
 
         const serviceAccount = resolveServiceAccount(env);
 
@@ -199,11 +237,21 @@ async function handleFcmRequest(request, env) {
         const waiterTokens = await getActiveWaiterTokens(projectId, accessToken);
 
         const isOrder = String(type || "").toLowerCase().includes("order");
+        const isSilentEvent = (type === "CANCEL_ALERT" || type === "DISMISS" || type === "SILENT_SYNC");
         const defaultTitle = isOrder
             ? `👨‍🍳 Nouvelle Commande — Table ${tableId}`
             : `🔔 Appel Serveur — Table ${tableId}`;
         const finalTitle = title || defaultTitle;
         const finalBody = body || (isOrder ? "Nouvelle commande en attente de validation" : `Table ${tableId} sollicite le service.`);
+
+        // Résolution de la sonnerie pilotée par le serveur pour l'APK Android et le Web
+        const resolvedSound = isSilentEvent
+            ? ""
+            : String(sound || (isOrder ? "order_alert" : "call_alert")).trim();
+        const soundBaseUrl = String((env && env.WAITER_SOUND_BASE_URL) || "https://espace-serveurs-hub.pages.dev/sounds").replace(/\/+$/, "");
+        const resolvedSoundUrl = isSilentEvent
+            ? ""
+            : String(soundUrl || (resolvedSound ? `${soundBaseUrl}/${resolvedSound}.mp3` : "")).trim();
 
         // Un APK Android reçoit uniquement le topic. L'envoi direct est réservé
         // aux navigateurs Web, sinon le même appareil sonne deux fois.
@@ -219,6 +267,7 @@ async function handleFcmRequest(request, env) {
                 targets.push({
                     type: "token",
                     value: t.token,
+                    docName: t.name,
                     platform: t.platform,
                     userAgent: t.userAgent
                 });
@@ -234,6 +283,7 @@ async function handleFcmRequest(request, env) {
         });
 
         const fcmUrl = `https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`;
+        const invalidTokenDocs = [];
 
         const results = await Promise.all(
             targets.map(async (target) => {
@@ -242,25 +292,36 @@ async function handleFcmRequest(request, env) {
                     || (target.type === "topic");
 
                 // Payload FCM v1 structuré pour réveiller l'écran et déclencher l'alarme de l'APK
+                const dataPayload = {
+                    title: String(finalTitle),
+                    body: String(finalBody),
+                    type: String(type || "call"),
+                    table: String(tableId || ""),
+                    tableId: String(tableId || ""),
+                    docId: String(docId || ""),
+                    orderId: String(docId || ""),
+                    callId: String(docId || ""),
+                    url: "/waiter.html"
+                };
+
+                if (!isSilentEvent && resolvedSound) {
+                    dataPayload.sound = resolvedSound;
+                    if (resolvedSoundUrl) {
+                        dataPayload.soundUrl = resolvedSoundUrl;
+                    }
+                }
+
                 const messageObj = {
-                    data: {
-                        title: String(finalTitle),
-                        body: String(finalBody),
-                        type: String(type || "call"),
-                        table: String(tableId || ""),
-                        tableId: String(tableId || ""),
-                        docId: String(docId || ""),
-                        orderId: String(docId || ""),
-                        callId: String(docId || ""),
-                        url: "/waiter.html"
-                    },
+                    data: dataPayload,
                     android: {
                         priority: "high",
-                        ttl: "0s"
+                        // TTL > 0s pour éviter que FCM ne jette l'alerte ou le CANCEL_ALERT lors d'une micro-coupure réseau / Doze Mode
+                        ttl: isSilentEvent ? "60s" : "180s"
                     },
                     webpush: {
                         headers: {
-                            Urgency: "high"
+                            Urgency: "high",
+                            TTL: isSilentEvent ? "60" : "180"
                         },
                         notification: {
                             title: String(finalTitle),
@@ -282,7 +343,6 @@ async function handleFcmRequest(request, env) {
                 }
 
                 // Pour les événements d'annulation/acquittement, envoyer un push data-only silencieux (sans pop-up ni vibration)
-                const isSilentEvent = (type === "CANCEL_ALERT" || type === "DISMISS" || type === "SILENT_SYNC");
                 if (isSilentEvent) {
                     delete messageObj.webpush.notification;
                 }
@@ -306,6 +366,12 @@ async function handleFcmRequest(request, env) {
                         },
                         body: JSON.stringify({ message: messageObj })
                     });
+                    if (!pushRes.ok && target.type === "token" && target.docName) {
+                        const errBody = await pushRes.text().catch(() => "");
+                        if (pushRes.status === 404 || errBody.includes("UNREGISTERED") || errBody.includes("INVALID_ARGUMENT")) {
+                            invalidTokenDocs.push({ name: target.docName, reason: `fcm_${pushRes.status}` });
+                        }
+                    }
                     return pushRes.ok;
                 } catch (pushErr) {
                     console.error("Erreur envoi FCM pour cible:", target.value, pushErr);
@@ -314,12 +380,17 @@ async function handleFcmRequest(request, env) {
             })
         );
 
+        if (invalidTokenDocs.length > 0) {
+            await deactivateInvalidTokens(accessToken, invalidTokenDocs);
+        }
+
         const successCount = results.filter(Boolean).length;
 
         return new Response(JSON.stringify({
             status: "success",
             sent: successCount,
-            total: targets.length
+            total: targets.length,
+            cleanedTokens: invalidTokenDocs.length
         }), {
             status: 200,
             headers: { ...CORS_HEADERS, "Content-Type": "application/json" }

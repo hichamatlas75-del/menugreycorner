@@ -233,33 +233,7 @@
     if (num >= 301 && num <= 323) return `Terrasse (Table ${num})`;
     return `Table ${num}`;
   }
-  var WORKER_URL = "https://greycorner-fcm.hichamatlas75.workers.dev";
-  var WORKER_SECRET = "greycorner_secure_2026";
-  function sendFcmToWaiters(type, title, body, tableId, docId) {
-    if (typeof fetch === "undefined") return;
-    const payload = {
-      type,
-      title,
-      body,
-      table: String(tableId),
-      tableId: String(tableId),
-      docId: String(docId)
-    };
-    fetch(WORKER_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${WORKER_SECRET}`
-      },
-      body: JSON.stringify(payload)
-    }).catch(() => {
-      fetch(`${API_BASE}/send-fcm`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      }).catch(() => {
-      });
-    });
+  function sendFcmToWaiters() {
   }
   var _cachedCalls = getLocalCollection("calls", []);
   var _cachedOrders = getLocalCollection("pre_orders", []);
@@ -643,6 +617,21 @@
         }
       }).catch(() => {
         if (callback) callback(found || null);
+      });
+    },
+    remindOrder(orderId, stage = 1, callback) {
+      if (typeof stage === "function") {
+        callback = stage;
+        stage = 1;
+      }
+      if (!orderId) {
+        if (callback) callback(false);
+        return;
+      }
+      apiFetch(`/orders/${orderId}/remind`, "POST", { stage }).then((res) => {
+        if (callback) callback(Boolean(res && res.reminded), res);
+      }).catch(() => {
+        if (callback) callback(false);
       });
     },
     onSinglePreOrderChange(orderId, callback) {
@@ -7017,42 +7006,24 @@ ${lines}\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
       }
     });
   }
-  function armBackupOrderReminder(orderId, table, total) {
+  function armBackupOrderReminder(orderId, table) {
     if (!orderId || !table) return;
     setTimeout(() => {
-      const checkOrder = (order) => {
-        if (order && order.status === "pending") {
-          console.log("\u{1F6A8} NOTIFICATION DE SECOURS (25s) : Commande toujours en attente !");
-          const zone = getTableZoneName ? getTableZoneName(table) : `Table ${table}`;
-          sendFcmToWaiters(
-            "PRE_ORDER",
-            `\u26A0\uFE0F RAPPEL DE SECOURS \u2014 ${zone}`,
-            `Commande non valid\xE9e apr\xE8s 25s ! Total : ${total} MAD`,
-            table,
-            orderId
-          );
-        }
-      };
-      if (typeof dbService !== "undefined" && dbService && typeof dbService.getOrder === "function") {
-        dbService.getOrder(orderId, checkOrder);
+      if (typeof dbService !== "undefined" && dbService && typeof dbService.remindOrder === "function") {
+        dbService.remindOrder(orderId, 1, (reminded) => {
+          if (reminded) {
+            console.log("\u{1F6A8} NOTIFICATION DE SECOURS (25s) d\xE9clench\xE9e c\xF4t\xE9 serveur.");
+          }
+        });
       }
     }, 25e3);
     setTimeout(() => {
-      const checkOrder = (order) => {
-        if (order && order.status === "pending") {
-          console.log("\u{1F6A8} ALARME D'URGENCE (55s) : Relance finale de secours !");
-          const zone = getTableZoneName ? getTableZoneName(table) : `Table ${table}`;
-          sendFcmToWaiters(
-            "PRE_ORDER",
-            `\u{1F6A8} ALARME URGENTE \u2014 ${zone}`,
-            `Commande EN ATTENTE depuis 1 min ! Le client attend.`,
-            table,
-            orderId
-          );
-        }
-      };
-      if (typeof dbService !== "undefined" && dbService && typeof dbService.getOrder === "function") {
-        dbService.getOrder(orderId, checkOrder);
+      if (typeof dbService !== "undefined" && dbService && typeof dbService.remindOrder === "function") {
+        dbService.remindOrder(orderId, 2, (reminded) => {
+          if (reminded) {
+            console.log("\u{1F6A8} ALARME D'URGENCE (55s) d\xE9clench\xE9e c\xF4t\xE9 serveur.");
+          }
+        });
       }
     }, 55e3);
   }

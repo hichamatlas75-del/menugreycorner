@@ -173,22 +173,26 @@ function getFcmDispatchSecret(env) {
 
 // Déclencheur FCM suivi par le runtime Cloudflare : l'appel ne doit pas être
 // abandonné lorsque la réponse API a déjà été renvoyée au client.
-function dispatchFcmNotification(context, type, title, body, tableId, docId) {
+function dispatchFcmNotification(context, type, title, body, tableId, docId, options = {}) {
     const secret = getFcmDispatchSecret(context.env);
+    const payload = {
+        type,
+        title,
+        body,
+        table: String(tableId),
+        tableId: String(tableId),
+        docId: String(docId)
+    };
+    if (options && options.sound) payload.sound = String(options.sound);
+    if (options && options.soundUrl) payload.soundUrl = String(options.soundUrl);
+
     const task = fetch(FCM_WORKER_URL, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
                 "Authorization": `Bearer ${secret}`
             },
-            body: JSON.stringify({
-                type,
-                title,
-                body,
-                table: String(tableId),
-                tableId: String(tableId),
-                docId: String(docId)
-            })
+            body: JSON.stringify(payload)
         }).then(response => {
             if (!response.ok) console.warn("FCM Dispatch Warning:", response.status);
         }).catch(e => console.warn("FCM Dispatch Warning:", e));
@@ -553,7 +557,7 @@ export async function onRequest(context) {
                 // Notification push native FCM
                 const typeLabels = { waiter: "Appel Serveur", water: "Besoin d'Eau", bill: "L'Addition", reward: "🎁 Consommation Gratuite" };
                 const label = note.includes("Jus") ? "🍹 Jus Offert (1000 pts)" : (note.includes("Boisson") ? "☕ Boisson Offerte (500 pts)" : (typeLabels[type] || "Appel"));
-                dispatchFcmNotification(context, "CALL", `🔔 ${label} : Table ${tableNum} (${zoneName})`, note || `Assistance demandée`, tableNum, id);
+                dispatchFcmNotification(context, "CALL", `🔔 ${label} : Table ${tableNum} (${zoneName})`, note || `Assistance demandée`, tableNum, id, { sound: "call_alert" });
 
                 invalidateLiveCache();
                 return jsonResponse({ success: true, id, call: { id, table: tableNum, type, status: "pending", createdAt } });
@@ -583,6 +587,9 @@ export async function onRequest(context) {
                 } else {
                     await db.prepare("UPDATE waiters_calls SET status = ? WHERE id = ?")
                         .bind(status, callId).run();
+                    if (status === "ignored" || status === "cancelled") {
+                        dispatchFcmNotification(context, "CANCEL_ALERT", "Appel clôturé", "Clôturé", 0, callId);
+                    }
                 }
 
                 invalidateLiveCache();
@@ -724,10 +731,45 @@ export async function onRequest(context) {
                         itemsSummary += " • ";
                     }
                 } catch(e) {}
-                dispatchFcmNotification(context, "PRE_ORDER", `👨‍🍳 Nouvelle Précommande : Table ${tableNum} (${zoneName})`, `${itemsSummary}Total : ${totalPrice} MAD`, tableNum, id);
+                dispatchFcmNotification(context, "PRE_ORDER", `👨‍🍳 Nouvelle Précommande : Table ${tableNum} (${zoneName})`, `${itemsSummary}Total : ${totalPrice} MAD`, tableNum, id, { sound: "order_alert" });
 
                 invalidateLiveCache();
                 return jsonResponse({ success: true, id, order: { id, table: tableNum, totalPrice, status: "pending", createdAt } });
+            }
+
+            // POST /api/orders/:id/remind — Relance serveur sécurisée si commande toujours pending
+            if (request.method === "POST" && segments.length === 3 && segments[2] === "remind") {
+                const orderId = segments[1];
+                const body = await request.json().catch(() => ({}));
+                const stage = Number(body && body.stage) === 2 ? 2 : 1;
+
+                const order = await db.prepare("SELECT id, tableNum, totalPrice, status, createdAt FROM pre_orders WHERE id = ?").bind(orderId).first();
+                if (!order) return errorResponse("Commande introuvable.", 404);
+                if (order.status !== "pending") {
+                    return jsonResponse({ success: true, reminded: false, status: order.status });
+                }
+
+                const createdMs = Date.parse(order.createdAt);
+                const ageSec = Number.isFinite(createdMs) ? (Date.now() - createdMs) / 1000 : 0;
+                const minAgeSec = stage === 2 ? 50 : 20;
+                if (ageSec < minAgeSec) {
+                    return jsonResponse({ success: true, reminded: false, reason: "too_early" });
+                }
+                if (ageSec > 15 * 60) {
+                    return jsonResponse({ success: true, reminded: false, reason: "expired" });
+                }
+
+                const zoneName = getZoneByTableNumber(order.tableNum);
+                const isUrgent = stage === 2 || ageSec >= 50;
+                const remindTitle = isUrgent
+                    ? `🚨 ALARME URGENTE — ${zoneName} (Table ${order.tableNum})`
+                    : `⚠️ RAPPEL DE SECOURS — ${zoneName} (Table ${order.tableNum})`;
+                const remindBody = isUrgent
+                    ? `Commande EN ATTENTE depuis 1 min ! Total : ${order.totalPrice} MAD`
+                    : `Commande non validée après 25s ! Total : ${order.totalPrice} MAD`;
+
+                dispatchFcmNotification(context, "PRE_ORDER", remindTitle, remindBody, order.tableNum, order.id, { sound: "urgent_alert" });
+                return jsonResponse({ success: true, reminded: true, id: order.id, stage: isUrgent ? 2 : 1 });
             }
 
             // PATCH /api/orders/:id (ou POST/PUT pour compatibilité)
@@ -758,6 +800,9 @@ export async function onRequest(context) {
                     } else {
                         await db.prepare("UPDATE pre_orders SET status = ? WHERE id = ?")
                             .bind(body.status, orderId).run();
+                        if (body.status === "cancelled") {
+                            dispatchFcmNotification(context, "CANCEL_ALERT", "Commande annulée", "Annulée", 0, orderId);
+                        }
                     }
                 }
 

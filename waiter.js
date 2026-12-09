@@ -481,12 +481,26 @@ let unsubOrders = null;
 
 const knownCallIds = new Set();
 const knownOrderIds = new Set();
+const lastCallStatuses = new Map();
+const lastOrderStatuses = new Map();
+let hadPendingAlerts = false;
 let isCallsInitialLoad = true;
 let isOrdersInitialLoad = true;
 
 let activeCallsList = [];
 let activePreOrdersList = loadPreOrdersCache();
 let globalWaiters = [];
+
+function hasAnyPendingAlerts(excludeId = null) {
+    const excludeStr = excludeId ? String(excludeId) : null;
+    const hasPendingCall = (activeCallsList || []).some(c =>
+        c && c.status === "pending" && (!excludeStr || String(c.id) !== excludeStr)
+    );
+    const hasPendingOrder = (activePreOrdersList || []).some(o =>
+        o && o.status === "pending" && (!excludeStr || String(o.id) !== excludeStr)
+    );
+    return hasPendingCall || hasPendingOrder;
+}
 
 let isReconnecting = false;
 
@@ -512,17 +526,21 @@ function getWaiterAudioContext() {
     return waiterAudioCtx;
 }
 
-function playSynthesizedChime() {
+function playSynthesizedChime(kind = "call") {
     try {
         const ctx = getWaiterAudioContext();
         if (!ctx) return false;
 
         const now = ctx.currentTime;
-        // Bip 1 (880 Hz - La 5)
+        const isOrder = kind === "order";
+        const freq1 = isOrder ? 987.77 : 880;   // Si 5 (commande) ou La 5 (appel)
+        const freq2 = isOrder ? 1479.98 : 1320; // Fa# 6 (commande) ou Mi 6 (appel)
+
+        // Bip 1
         const osc1 = ctx.createOscillator();
         const gain1 = ctx.createGain();
         osc1.type = "sine";
-        osc1.frequency.setValueAtTime(880, now);
+        osc1.frequency.setValueAtTime(freq1, now);
         gain1.gain.setValueAtTime(1.0, now);
         gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
         osc1.connect(gain1);
@@ -530,11 +548,11 @@ function playSynthesizedChime() {
         osc1.start(now);
         osc1.stop(now + 0.35);
 
-        // Bip 2 (1320 Hz - Mi 6)
+        // Bip 2
         const osc2 = ctx.createOscillator();
         const gain2 = ctx.createGain();
         osc2.type = "sine";
-        osc2.frequency.setValueAtTime(1320, now + 0.18);
+        osc2.frequency.setValueAtTime(freq2, now + 0.18);
         gain2.gain.setValueAtTime(1.0, now + 0.18);
         gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
         osc2.connect(gain2);
@@ -590,72 +608,87 @@ function triggerHapticVibrate() {
     }
 }
 
-function playAlertSound() {
-    const synthPlayed = playSynthesizedChime();
-    alertChime.currentTime = 0;
-    alertChime.play().catch((e) => {
-        if (!synthPlayed) console.warn("🔊 Autoplay bloqué par le navigateur:", e);
-    });
+function playAlertSound(kind = "call") {
+    // Priorité au synthétiseur Web Audio (instantané, 100% hors-ligne, zéro superposition).
+    // Le fichier audio HTML5 ne sert qu'en secours si Web Audio est indisponible.
+    const synthPlayed = playSynthesizedChime(kind);
+    if (!synthPlayed && alertChime) {
+        alertChime.currentTime = 0;
+        alertChime.play().catch((e) => {
+            console.warn("🔊 Autoplay bloqué par le navigateur:", e);
+        });
+    }
 }
 
 function stopAlertRinging(id) {
-    // 1. Stopper audio HTML5
-    try {
-        if (alertChime) {
-            alertChime.pause();
-            alertChime.currentTime = 0;
-        }
-    } catch(e) {}
+    const isGlobalKeyword = !id || id === "all" || id === "pending_reminder" || id === "calls" || id === "orders";
+    const stillHasOtherPending = hasAnyPendingAlerts(isGlobalKeyword ? null : id);
+    const shouldStopAll = (!id || id === "all") || !stillHasOtherPending;
 
-    // 2. Annulation vibration
-    if (typeof navigator !== "undefined" && navigator.vibrate) {
-        try { navigator.vibrate(0); } catch(e) {}
+    // 1. Stopper audio HTML5 & vibration uniquement s'il n'y a plus d'autre alerte pending
+    if (shouldStopAll) {
+        try {
+            if (alertChime) {
+                alertChime.pause();
+                alertChime.currentTime = 0;
+            }
+        } catch(e) {}
+
+        if (typeof navigator !== "undefined" && navigator.vibrate) {
+            try { navigator.vibrate(0); } catch(e) {}
+        }
     }
 
-    // 3. Passerelle Android Native
+    // 2. Passerelle Android Native
     const ai = (typeof AndroidInterface !== "undefined")
         ? AndroidInterface
         : ((typeof window !== "undefined" && window.AndroidInterface) ? window.AndroidInterface : null);
 
     if (ai) {
         try {
-            if (id && typeof ai.cancelAlert === "function") {
-                ai.cancelAlert(id);
+            if (id && !isGlobalKeyword && typeof ai.cancelAlert === "function") {
+                ai.cancelAlert(String(id));
             }
-            if (typeof ai.cancelAlert === "function") {
-                ai.cancelAlert("pending_reminder");
-            }
-            if (typeof ai.cancelAllAlerts === "function") {
-                ai.cancelAllAlerts();
-            }
-            if (typeof ai.stopRingtone === "function") {
-                ai.stopRingtone();
-            }
-            if (typeof ai.stopAlert === "function") {
-                ai.stopAlert();
-            }
-            if (typeof ai.stopSound === "function") {
-                ai.stopSound();
+            if (shouldStopAll) {
+                if (typeof ai.cancelAlert === "function") {
+                    ai.cancelAlert("pending_reminder");
+                }
+                if (typeof ai.cancelAllAlerts === "function") {
+                    ai.cancelAllAlerts();
+                }
+                if (typeof ai.stopRingtone === "function") {
+                    ai.stopRingtone();
+                }
+                if (typeof ai.stopAlert === "function") {
+                    ai.stopAlert();
+                }
+                if (typeof ai.stopSound === "function") {
+                    ai.stopSound();
+                }
             }
         } catch(e) {
             console.warn("⚠️ stopAlertRinging bridge warning:", e);
         }
     }
 
-    // 4. Fermeture des notifications Web
+    // 3. Fermeture des notifications Web
     if (typeof Notification !== "undefined" && typeof navigator !== "undefined" && navigator.serviceWorker) {
         navigator.serviceWorker.ready.then(reg => {
             reg.getNotifications().then(notifications => {
                 notifications.forEach(n => {
                     const nData = (n && n.data) || {};
                     const nDocId = nData.docId || nData.orderId || nData.callId || "";
-                    const matchesId = !id || id === "all"
-                        || n.tag === id
+                    const matchesSpecific = Boolean(id && !isGlobalKeyword && (
+                        n.tag === String(id)
                         || (nDocId && String(nDocId) === String(id))
+                    ));
+                    const matchesGlobal = shouldStopAll && (
+                        !id || id === "all"
                         || n.tag === "pending_reminder"
                         || n.tag === "waiter-fcm-alert"
-                        || (!nDocId && n.tag && n.tag.startsWith("waiter-"));
-                    if (matchesId) {
+                        || (!nDocId && n.tag && n.tag.startsWith("waiter-"))
+                    );
+                    if (matchesSpecific || matchesGlobal) {
                         n.close();
                     }
                 });
@@ -816,6 +849,9 @@ function stopRealtimeHub() {
 function resetState() {
     knownCallIds.clear();
     knownOrderIds.clear();
+    lastCallStatuses.clear();
+    lastOrderStatuses.clear();
+    hadPendingAlerts = false;
     isCallsInitialLoad = true;
     isOrdersInitialLoad = true;
     activeCallsList = [];
@@ -910,8 +946,13 @@ function processCallsFeed(calls) {
     let newPendingDetected = false;
 
     calls.forEach(call => {
-        if (call.status === "completed" || call.status === "ignored") {
-            stopAlertRinging(call.id);
+        const prevStatus = lastCallStatuses.get(call.id);
+        lastCallStatuses.set(call.id, call.status);
+
+        if (call.status === "completed" || call.status === "ignored" || call.status === "cancelled") {
+            if (prevStatus === "pending") {
+                stopAlertRinging(call.id);
+            }
             return;
         }
 
@@ -938,7 +979,9 @@ function processCallsFeed(calls) {
         } else {
             knownCallIds.add(call.id);
             if (isAcceptedByMe) myActiveCallsCount++;
-            stopAlertRinging(call.id);
+            if (prevStatus === "pending") {
+                stopAlertRinging(call.id);
+            }
         }
 
         const card = document.createElement("div");
@@ -1061,11 +1104,16 @@ function processCallsFeed(calls) {
         badgeTabEl.style.display = myActiveCallsCount > 0 ? "flex" : "none";
     }
 
+    const anyPendingNow = hasAnyPendingAlerts();
     if (newPendingDetected) {
+        hadPendingAlerts = true;
         triggerHapticVibrate();
-        playAlertSound();
-    } else if (myActiveCallsCount === 0) {
-        stopAlertRinging("calls");
+        playAlertSound("call");
+    } else if (anyPendingNow) {
+        hadPendingAlerts = true;
+    } else if (hadPendingAlerts) {
+        hadPendingAlerts = false;
+        stopAlertRinging("all");
     }
 
     isCallsInitialLoad = false;
@@ -1085,8 +1133,13 @@ function processPreOrdersFeed(orders) {
     let newOrderDetected = false;
 
     orders.forEach(order => {
+        const prevStatus = lastOrderStatuses.get(order.id);
+        lastOrderStatuses.set(order.id, order.status);
+
         if (order.status === "completed" || order.status === "cancelled") {
-            stopAlertRinging(order.id);
+            if (prevStatus === "pending") {
+                stopAlertRinging(order.id);
+            }
             return;
         }
 
@@ -1111,7 +1164,9 @@ function processPreOrdersFeed(orders) {
         } else {
             knownOrderIds.add(order.id);
             if (isAcceptedByMe) myActiveOrdersCount++;
-            stopAlertRinging(order.id);
+            if (prevStatus === "pending") {
+                stopAlertRinging(order.id);
+            }
         }
 
         const card = document.createElement("div");
@@ -1352,16 +1407,15 @@ function processPreOrdersFeed(orders) {
         badgeTabEl.style.display = myActiveOrdersCount > 0 ? "flex" : "none";
     }
 
+    const hasAnyPending = hasAnyPendingAlerts();
     if (newOrderDetected) {
+        hadPendingAlerts = true;
         triggerHapticVibrate();
-        playAlertSound();
-    } else if (myActiveOrdersCount === 0) {
-        stopAlertRinging("orders");
-    }
-
-    // Si plus aucun appel ni commande en attente sur l'ensemble de l'établissement
-    const hasAnyPending = (activeCallsList || []).some(c => c.status === "pending") || (activePreOrdersList || []).some(o => o.status === "pending");
-    if (!hasAnyPending) {
+        playAlertSound("order");
+    } else if (hasAnyPending) {
+        hadPendingAlerts = true;
+    } else if (hadPendingAlerts) {
+        hadPendingAlerts = false;
         stopAlertRinging("all");
     }
 
@@ -1561,7 +1615,7 @@ function startPendingAlertWatchdog() {
         if (hasPendingCalls || hasPendingOrders) {
             console.log("⏰ Watchdog : Éléments récents toujours en attente → Relance sonore et réveil écran.");
             triggerHapticVibrate();
-            playAlertSound();
+            playAlertSound(hasPendingOrders ? "order" : "call");
             requestScreenWakeLock();
 
             const ai = (typeof AndroidInterface !== "undefined")
@@ -1571,9 +1625,10 @@ function startPendingAlertWatchdog() {
                 const label = hasPendingOrders ? "Commande(s) récente(s) en attente !" : "Appel(s) en attente !";
                 ai.triggerActionAlert("pending_reminder", "reminder", "⚠️ Attention : En attente", label);
             }
-        } else {
+        } else if (hadPendingAlerts) {
             // Plus aucun appel ni commande en attente : couper tout son et alerte
-            stopAlertRinging("pending_reminder");
+            hadPendingAlerts = false;
+            stopAlertRinging("all");
         }
     }, 20000); // Répète toutes les 20 secondes
 }

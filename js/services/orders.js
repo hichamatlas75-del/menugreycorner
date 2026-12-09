@@ -4,7 +4,7 @@
 
 import { currentLang } from './i18n.js';
 import { clientCart, saveClientCart, clearCart, showToast, checkCartBlockedItems } from './cart.js';
-import { db, dbService, sendFcmToWaiters, getTableZoneName } from '../config/firebase.js';
+import { db, dbService } from '../config/firebase.js';
 import { showTableSelectorModal, setPendingActionAfterTableSelect } from '../ui/modals.js';
 import { subscribeToActiveWaiterEvents, listenToClientOrder } from './notifications.js';
 import { playOrderSuccessSound } from './sound.js';
@@ -207,48 +207,30 @@ export function submitPreOrder(clientTable, onComplete) {
 }
 
 /**
- * Surveillance et relance automatique de secours si la commande n'est pas acceptée
+ * Surveillance et relance automatique de secours côté serveur si la commande n'est pas acceptée
  */
-function armBackupOrderReminder(orderId, table, total) {
+function armBackupOrderReminder(orderId, table) {
   if (!orderId || !table) return;
 
-  // Secours N°1 après 25 secondes si toujours en attente
+  // Secours N°1 après 25 secondes si toujours en attente (vérifié et dispatché côté serveur D1)
   setTimeout(() => {
-    const checkOrder = (order) => {
-      if (order && order.status === "pending") {
-        console.log("🚨 NOTIFICATION DE SECOURS (25s) : Commande toujours en attente !");
-        const zone = getTableZoneName ? getTableZoneName(table) : `Table ${table}`;
-        sendFcmToWaiters(
-          "PRE_ORDER",
-          `⚠️ RAPPEL DE SECOURS — ${zone}`,
-          `Commande non validée après 25s ! Total : ${total} MAD`,
-          table,
-          orderId
-        );
-      }
-    };
-    if (typeof dbService !== "undefined" && dbService && typeof dbService.getOrder === "function") {
-      dbService.getOrder(orderId, checkOrder);
+    if (typeof dbService !== "undefined" && dbService && typeof dbService.remindOrder === "function") {
+      dbService.remindOrder(orderId, 1, (reminded) => {
+        if (reminded) {
+          console.log("🚨 NOTIFICATION DE SECOURS (25s) déclenchée côté serveur.");
+        }
+      });
     }
   }, 25000);
 
   // Secours N°2 d'urgence après 55 secondes
   setTimeout(() => {
-    const checkOrder = (order) => {
-      if (order && order.status === "pending") {
-        console.log("🚨 ALARME D'URGENCE (55s) : Relance finale de secours !");
-        const zone = getTableZoneName ? getTableZoneName(table) : `Table ${table}`;
-        sendFcmToWaiters(
-          "PRE_ORDER",
-          `🚨 ALARME URGENTE — ${zone}`,
-          `Commande EN ATTENTE depuis 1 min ! Le client attend.`,
-          table,
-          orderId
-        );
-      }
-    };
-    if (typeof dbService !== "undefined" && dbService && typeof dbService.getOrder === "function") {
-      dbService.getOrder(orderId, checkOrder);
+    if (typeof dbService !== "undefined" && dbService && typeof dbService.remindOrder === "function") {
+      dbService.remindOrder(orderId, 2, (reminded) => {
+        if (reminded) {
+          console.log("🚨 ALARME D'URGENCE (55s) déclenchée côté serveur.");
+        }
+      });
     }
   }, 55000);
 }

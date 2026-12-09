@@ -274,35 +274,11 @@ export function getTableZoneName(tableNum) {
 }
 
 export const FIREBASE_VAPID_KEY = "BO5FSWfM-nUZt6OZV4uGCbTmEi_dErg_FCVW52oxYi8Y__v0dBreH3KTY1Eo4NjzhZ83g09dESoSlegDI3vBH1I";
-export const WORKER_URL = "https://greycorner-fcm.hichamatlas75.workers.dev";
-export const WORKER_SECRET = "greycorner_secure_2026";
 
-// Déclenchement notification Push FCM vers les serveurs
-export function sendFcmToWaiters(type, title, body, tableId, docId) {
-    if (typeof fetch === "undefined") return;
-    const payload = {
-        type: type,
-        title: title,
-        body: body,
-        table: String(tableId),
-        tableId: String(tableId),
-        docId: String(docId)
-    };
-
-    fetch(WORKER_URL, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${WORKER_SECRET}`
-        },
-        body: JSON.stringify(payload)
-    }).catch(() => {
-        fetch(`${API_BASE}/send-fcm`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload)
-        }).catch(() => {});
-    });
+// Les notifications FCM sont désormais déclenchées exclusivement côté serveur Cloudflare D1
+// (aucun secret de dispatch n'est exposé dans le navigateur).
+export function sendFcmToWaiters() {
+    // Conservé en no-op pour rétrocompatibilité d'anciens scripts.
 }
 
 // ── COEUR DE SYNCHRONISATION TEMPS RÉEL (Cloudflare D1) ──────────────────────
@@ -686,6 +662,24 @@ export const dbService = {
                     if (callback) callback(found || null);
                 });
         },
+
+    remindOrder(orderId, stage = 1, callback) {
+        if (typeof stage === "function") {
+            callback = stage;
+            stage = 1;
+        }
+        if (!orderId) {
+            if (callback) callback(false);
+            return;
+        }
+        apiFetch(`/orders/${orderId}/remind`, "POST", { stage })
+            .then(res => {
+                if (callback) callback(Boolean(res && res.reminded), res);
+            })
+            .catch(() => {
+                if (callback) callback(false);
+            });
+    },
 
         onSinglePreOrderChange(orderId, callback) {
         if (!orderId || !callback) return () => {};
