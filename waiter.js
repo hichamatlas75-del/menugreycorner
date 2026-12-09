@@ -513,8 +513,8 @@ const alertChime = new Audio("/sounds/call_alert.mp3");
 alertChime.volume = 1.0;
 const alertSounds = {
     call: alertChime,
-    order: (() => { const a = new Audio("/sounds/order_alert.mp3"); a.volume = 1.0; return a; })(),
-    urgent: (() => { const a = new Audio("/sounds/urgent_alert.mp3"); a.volume = 1.0; return a; })()
+    order: (() => { const a = new Audio("/sounds/order_alert.mp3?v=2"); a.volume = 1.0; a.loop = true; return a; })(),
+    urgent: (() => { const a = new Audio("/sounds/urgent_alert.mp3"); a.volume = 1.0; a.loop = true; return a; })()
 };
 
 let waiterAudioCtx = null;
@@ -581,11 +581,19 @@ function unlockWaiterAudio() {
             ctx.resume().catch(() => {});
         }
     } catch (e) {}
-    alertChime.play().then(() => {
-        alertChime.pause();
-        alertChime.currentTime = 0;
-        audioUnlocked = true;
-    }).catch(() => {});
+    Object.values(alertSounds).forEach(a => {
+        if (!a) return;
+        const wasLoop = a.loop;
+        a.loop = false;
+        a.play().then(() => {
+            a.pause();
+            a.currentTime = 0;
+            a.loop = wasLoop;
+            audioUnlocked = true;
+        }).catch(() => {
+            a.loop = wasLoop;
+        });
+    });
 
     // Notification permission & Screen Wake Lock
     if (typeof Notification !== "undefined" && Notification.permission === "default") {
@@ -617,6 +625,10 @@ function playAlertSound(kind = "call") {
     const targetAudio = alertSounds[kind] || alertChime;
     if (targetAudio) {
         try {
+            // Si la sonnerie persistante de commande joue déjà en boucle, ne pas la couper ni la relancer à zéro
+            if (targetAudio.loop && !targetAudio.paused) {
+                return;
+            }
             Object.values(alertSounds).forEach(a => {
                 if (a && a !== targetAudio) { a.pause(); a.currentTime = 0; }
             });
