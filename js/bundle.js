@@ -2742,6 +2742,24 @@
           },
           "price": "40",
           "image": "images/gateau-sanseb-nutella.webp"
+        },
+        {
+          "name": {
+            "fr": "TIRAMISU",
+            "en": "TIRAMISU",
+            "de": "TIRAMISU",
+            "ar": "\u062A\u064A\u0631\u0627\u0645\u064A\u0633\u0648 \u0625\u064A\u0637\u0627\u0644\u064A \u0643\u0644\u0627\u0633\u064A\u0643\u064A",
+            "es": "TIRAMIS\xDA"
+          },
+          "description": {
+            "fr": "Dessert classique italien.",
+            "en": "Classic Italian dessert.",
+            "de": "Klassisches italienisches Dessert.",
+            "ar": "\u062D\u0644\u0648\u0649 \u0627\u0644\u062A\u064A\u0631\u0627\u0645\u064A\u0633\u0648 \u0627\u0644\u0625\u064A\u0637\u0627\u0644\u064A\u0629 \u0627\u0644\u0643\u0644\u0627\u0633\u064A\u0643\u064A\u0629 \u0628\u0627\u0644\u0642\u0647\u0648\u0629 \u0648\u0643\u0631\u064A\u0645\u0629 \u0627\u0644\u0645\u0627\u0633\u0643\u0627\u0631\u0628\u0648\u0646\u064A \u0627\u0644\u0641\u0627\u062E\u0631\u0629 \u0648\u0627\u0644\u0643\u0627\u0643\u0627\u0648.",
+            "es": "Postre cl\xE1sico italiano."
+          },
+          "price": "40",
+          "image": "images/tiramisu.webp"
         }
       ]
     },

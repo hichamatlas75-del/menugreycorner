@@ -1677,6 +1677,24 @@ export const menuData = [
         },
         "price": "40",
         "image": "images/gateau-sanseb-nutella.webp"
+      },
+      {
+        "name": {
+          "fr": "TIRAMISU",
+          "en": "TIRAMISU",
+          "de": "TIRAMISU",
+          "ar": "تيراميسو إيطالي كلاسيكي",
+          "es": "TIRAMISÚ"
+        },
+        "description": {
+          "fr": "Dessert classique italien.",
+          "en": "Classic Italian dessert.",
+          "de": "Klassisches italienisches Dessert.",
+          "ar": "حلوى التيراميسو الإيطالية الكلاسيكية بالقهوة وكريمة الماسكاربوني الفاخرة والكاكاو.",
+          "es": "Postre clásico italiano."
+        },
+        "price": "40",
+        "image": "images/tiramisu.webp"
       }
     ]
   },
