@@ -3,9 +3,9 @@
  * Offline Asset Caching, Native Push Notifications & Keep-Alive Daemon
  */
 
-const CACHE_NAME = "grey-waiter-cache-v7";
+const CACHE_NAME = "grey-waiter-cache-v8";
 const OFFLINE_ASSETS = [
-  "/waiter.html",
+  "/waiter",
   "/waiter.css",
   "/waiter.js",
   "/firebase-config.js",
@@ -49,24 +49,41 @@ self.addEventListener("message", (event) => {
   }
 });
 
-// Fetch : Network-first pour HTML et JS afin de garantir les mises à jour instantanées
+// Fetch : Network-first sûr pour HTML/JS/CSS et navigation (sans init sur Request navigate)
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
 
   const url = new URL(event.request.url);
-  const isHtmlOrJs = url.pathname.endsWith(".html") || url.pathname.endsWith(".js") || url.pathname.endsWith(".css") || event.request.mode === "navigate";
+  if (url.hostname !== self.location.hostname) return;
+  if (url.pathname.startsWith("/api/")) return;
 
-  if (isHtmlOrJs) {
+  const isNavigate = event.request.mode === "navigate";
+  const isCodeAsset = url.pathname.endsWith(".html") || url.pathname.endsWith(".js") || url.pathname.endsWith(".css");
+
+  if (isNavigate || isCodeAsset) {
+    const networkFetch = isNavigate
+      ? fetch(event.request)
+      : fetch(new Request(event.request.url, { cache: "no-cache", credentials: "same-origin" }));
+
     event.respondWith(
-      fetch(event.request, { cache: "no-cache" })
+      networkFetch
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (networkResponse && networkResponse.status === 200 && !networkResponse.redirected && networkResponse.type === "basic") {
             const clone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
           }
           return networkResponse;
         })
-        .catch(() => caches.match(event.request))
+        .catch(async () => {
+          const cached = await caches.match(event.request)
+            || (isNavigate && url.pathname.startsWith("/waiter") ? await caches.match("/waiter") : null);
+          if (cached) return cached;
+          return new Response("Hors ligne — veuillez vérifier votre connexion et réessayer.", {
+            status: 503,
+            statusText: "Service Unavailable",
+            headers: { "Content-Type": "text/plain; charset=utf-8" }
+          });
+        })
     );
     return;
   }

@@ -3,8 +3,8 @@
 // Reçoit les notifications Push en arrière-plan (application et écran fermés)
 // ============================================================================
 
-const SW_VERSION = "fcm-sw-v7.4";
-const CACHE_NAME = "waiter-cache-v7.4";
+const SW_VERSION = "fcm-sw-v7.5";
+const CACHE_NAME = "waiter-cache-v7.5";
 
 // 1. Chargement des bibliothèques officielles Firebase compat
 importScripts("https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js");
@@ -39,7 +39,7 @@ try {
 
 // ── CACHE OFFLINE DES ASSETS SERVEUR ────────────────────────────────────────
 const STATIC_ASSETS = [
-    "/waiter.html",
+    "/waiter",
     "/waiter.css",
     "/waiter.js",
     "/firebase-config.js",
@@ -71,24 +71,41 @@ self.addEventListener("activate", (event) => {
     );
 });
 
-// Stratégie Network-First avec rafraîchissement prioritaire pour HTML et JS
+// Stratégie Network-First sûre pour navigation (sans init sur Request navigate) et assets
 self.addEventListener("fetch", (event) => {
     if (event.request.method !== "GET") return;
     const url = new URL(event.request.url);
     if (url.hostname !== self.location.hostname) return;
+    if (url.pathname.startsWith("/api/")) return;
 
-    const isHtmlOrJs = event.request.mode === "navigate" || url.pathname.endsWith(".html") || url.pathname.endsWith(".js");
+    const isNavigate = event.request.mode === "navigate";
+    const isCodeAsset = url.pathname.endsWith(".html") || url.pathname.endsWith(".js") || url.pathname.endsWith(".css");
+
+    // IMPORTANT : ne jamais passer d'objet init ({ cache: "no-cache" }) avec un Request
+    // dont mode === "navigate" (Chromium/WebView lève un TypeError -> net::ERR_FAILED).
+    const networkFetch = isNavigate
+        ? fetch(event.request)
+        : (isCodeAsset ? fetch(new Request(event.request.url, { cache: "no-cache", credentials: "same-origin" })) : fetch(event.request));
 
     event.respondWith(
-        fetch(event.request, isHtmlOrJs ? { cache: "no-cache" } : {})
+        networkFetch
             .then((res) => {
-                if (res && res.status === 200) {
+                if (res && res.status === 200 && !res.redirected && res.type === "basic") {
                     const clone = res.clone();
-                    caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
+                    caches.open(CACHE_NAME).then((c) => c.put(event.request, clone)).catch(() => {});
                 }
                 return res;
             })
-            .catch(() => caches.match(event.request))
+            .catch(async () => {
+                const cached = await caches.match(event.request)
+                    || (isNavigate && url.pathname.startsWith("/waiter") ? await caches.match("/waiter") : null);
+                if (cached) return cached;
+                return new Response("Hors ligne — veuillez vérifier votre connexion et réessayer.", {
+                    status: 503,
+                    statusText: "Service Unavailable",
+                    headers: { "Content-Type": "text/plain; charset=utf-8" }
+                });
+            })
     );
 });
 
