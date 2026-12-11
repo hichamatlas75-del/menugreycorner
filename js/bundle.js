@@ -1053,7 +1053,6 @@
     window.getTableZoneName = getTableZoneName;
     window.normalizePhone = normalizePhone;
     window.getVipTier = getVipTier;
-    window.sendFcmToWaiters = sendFcmToWaiters;
   }
 
   // js/data/menu-data.js

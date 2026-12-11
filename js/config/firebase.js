@@ -274,13 +274,11 @@ export function getTableZoneName(tableNum) {
 }
 
 export const FIREBASE_VAPID_KEY = "BO5FSWfM-nUZt6OZV4uGCbTmEi_dErg_FCVW52oxYi8Y__v0dBreH3KTY1Eo4NjzhZ83g09dESoSlegDI3vBH1I";
-
 // Les notifications FCM sont désormais déclenchées exclusivement côté serveur Cloudflare D1
 // (aucun secret de dispatch n'est exposé dans le navigateur).
 export function sendFcmToWaiters() {
     // Conservé en no-op pour rétrocompatibilité d'anciens scripts.
 }
-
 // ── COEUR DE SYNCHRONISATION TEMPS RÉEL (Cloudflare D1) ──────────────────────
 let _cachedCalls = getLocalCollection("calls", []);
 let _cachedOrders = getLocalCollection("pre_orders", []);
@@ -1121,5 +1119,4 @@ if (typeof window !== "undefined") {
     window.getTableZoneName = getTableZoneName;
     window.normalizePhone = normalizePhone;
     window.getVipTier = getVipTier;
-    window.sendFcmToWaiters = sendFcmToWaiters;
 }

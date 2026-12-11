@@ -632,6 +632,19 @@ body {
     box-shadow: 0 4px 10px rgba(201, 168, 76, 0.15);
 }
 
+.action-btn-mute {
+    background: rgba(255,255,255,0.07);
+    border: 1px solid rgba(201,168,76,0.45) !important;
+    color: var(--gold);
+    font-size: 0.76rem !important;
+}
+
+.action-btn-mute.is-muted {
+    background: rgba(46,204,113,0.12);
+    border-color: rgba(46,204,113,0.4) !important;
+    color: #72d69a;
+}
+
 .action-btn-accept:hover {
     filter: brightness(1.1);
 }

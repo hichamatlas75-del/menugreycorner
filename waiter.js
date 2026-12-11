@@ -43,9 +43,45 @@ const myDeviceId = (() => {
 
 const activeWaiterId = myDeviceId;
 const activeWaiterName = "Serveur";
+const MUTED_ORDER_IDS_KEY = "gc_muted_order_notifications_v1";
+const mutedOrderIds = getMutedOrderIds();
+
+function getMutedOrderIds() {
+    try {
+        const value = JSON.parse(localStorage.getItem(MUTED_ORDER_IDS_KEY) || "[]");
+        return new Set(Array.isArray(value) ? value.map(String) : []);
+    } catch (e) {
+        return new Set();
+    }
+}
+
+function isOrderNotificationMuted(orderId) {
+    const id = String(orderId || "");
+    const muted = mutedOrderIds.has(id);
+    const ai = window.AndroidInterface || (typeof AndroidInterface !== "undefined" ? AndroidInterface : null);
+    try {
+        return muted || Boolean(ai && typeof ai.isAlertMuted === "function" && ai.isAlertMuted(id));
+    } catch (e) {
+        return muted;
+    }
+}
+
+function setOrderNotificationMuted(orderId, muted) {
+    const id = String(orderId || "");
+    if (!id) return;
+    if (muted) mutedOrderIds.add(id);
+    else mutedOrderIds.delete(id);
+    try { localStorage.setItem(MUTED_ORDER_IDS_KEY, JSON.stringify([...mutedOrderIds])); } catch (e) {}
+
+    const ai = window.AndroidInterface || (typeof AndroidInterface !== "undefined" ? AndroidInterface : null);
+    try {
+        if (ai && typeof ai.setAlertMuted === "function") ai.setAlertMuted(id, muted);
+    } catch (e) {}
+
+    if (muted) stopAlertRinging(id);
+}
 
 let waiterSwRegistration = null;
-let currentFcmToken = null;
 
 // ── UI HELPERS (Statut Connexion & Push) ──────────────────────────────────────
 
@@ -119,46 +155,11 @@ function isAndroidNativeApp() {
         || (navigator.userAgent && navigator.userAgent.includes("GreyCornerWaiterApp"));
 }
 
-async function syncNativeFcmToken() {
-    const ai = (typeof AndroidInterface !== "undefined")
-        ? AndroidInterface
-        : ((typeof window !== "undefined" && window.AndroidInterface) ? window.AndroidInterface : null);
-
-    const token = (window.__nativeFcmToken) || (ai && typeof ai.getFcmToken === "function" ? ai.getFcmToken() : null);
-    if (!token) {
-        setTimeout(syncNativeFcmToken, 2000);
-        return;
-    }
-
-    currentFcmToken = token;
-    console.log("📲 Token FCM natif Android synchronisé:", token.substring(0, 15) + "...");
-
-    const firestoreDb = (typeof db !== "undefined" && db) ? db : (typeof firebase !== "undefined" && firebase.firestore ? firebase.firestore() : null);
-    if (firestoreDb) {
-        try {
-            await firestoreDb.collection("waiter_fcm_tokens").doc(myDeviceId).set({
-                token: token,
-                deviceId: myDeviceId,
-                waiterId: activeWaiterId,
-                waiterName: activeWaiterName,
-                active: true,
-                platform: "android_native",
-                userAgent: navigator.userAgent,
-                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-            }, { merge: true });
-            console.log("☁️ Token natif Android enregistré dans Firestore.");
-        } catch (e) {
-            console.warn("Erreur enregistrement token natif:", e);
-        }
-    }
-}
-
 function checkImmediatePushAndConnection() {
     if (isAndroidNativeApp()) {
         updatePushUI("granted", "FCM OK");
         const btn = document.getElementById("pushNotifBtn");
         if (btn) btn.title = "Application Android Native — FCM et Service de maintien en arrière-plan actifs.";
-        syncNativeFcmToken();
     } else if ("Notification" in window) {
         if (Notification.permission === "granted") {
             updatePushUI("granted", "Push Actif");
@@ -255,7 +256,6 @@ window.addEventListener("offline", () => setConnectionStatus("offline"));
 async function initWaiterFcmPush(swReg) {
     if (isAndroidNativeApp()) {
         updatePushUI("granted", "FCM OK");
-        syncNativeFcmToken();
         return;
     }
 
@@ -357,7 +357,6 @@ async function registerFcmToken(swReg, showSuccessFeedback = false) {
         }
 
         if (token) {
-            currentFcmToken = token;
             console.log("📲 FCM Token actif:", token.substring(0, 15) + "...");
 
             const firestoreDb = (typeof db !== "undefined" && db) ? db : (typeof firebase !== "undefined" && firebase.firestore ? firebase.firestore() : null);
@@ -497,7 +496,7 @@ function hasAnyPendingAlerts(excludeId = null) {
         c && c.status === "pending" && (!excludeStr || String(c.id) !== excludeStr)
     );
     const hasPendingOrder = (activePreOrdersList || []).some(o =>
-        o && o.status === "pending" && (!excludeStr || String(o.id) !== excludeStr)
+        o && o.status === "pending" && !isOrderNotificationMuted(o.id) && (!excludeStr || String(o.id) !== excludeStr)
     );
     return hasPendingCall || hasPendingOrder;
 }
@@ -760,6 +759,7 @@ async function requestScreenWakeLock() {
 // ============================================================================
 
 function triggerAndroidAlert(id, type, title, message) {
+    if (type === "order" && isOrderNotificationMuted(id)) return;
     const ai = (typeof AndroidInterface !== "undefined")
         ? AndroidInterface
         : ((typeof window !== "undefined" && window.AndroidInterface) ? window.AndroidInterface : null);
@@ -1164,6 +1164,7 @@ function processPreOrdersFeed(orders) {
             if (prevStatus === "pending") {
                 stopAlertRinging(order.id);
             }
+            if (isOrderNotificationMuted(order.id)) setOrderNotificationMuted(order.id, false);
             return;
         }
 
@@ -1182,7 +1183,9 @@ function processPreOrdersFeed(orders) {
                     const zoneName   = getTableZoneName(order.table);
                     const alertTitle = `👨‍🍳 Nouvelle Précommande : ${zoneName} ${order.table}`;
                     const alertBody  = `Total : ${order.totalPrice} MAD`;
-                    triggerAndroidAlert(order.id, "order", alertTitle, alertBody);
+                    if (!isOrderNotificationMuted(order.id)) {
+                        triggerAndroidAlert(order.id, "order", alertTitle, alertBody);
+                    }
                 }
             }
         } else {
@@ -1263,7 +1266,8 @@ function processPreOrdersFeed(orders) {
             ${loyaltySnippet}
             <div class="card-actions">
                 ${order.status === "pending"
-                ? `<button class="action-btn-accept accept-order-btn" data-id="${order.id}">Valider & POS</button>`
+                ? `<button class="action-btn-mute mute-order-btn ${isOrderNotificationMuted(order.id) ? "is-muted" : ""}" data-id="${escapeHtml(order.id)}" aria-pressed="${isOrderNotificationMuted(order.id)}">${isOrderNotificationMuted(order.id) ? "🔔 Son désactivé" : "🔕 Muet sur cet appareil"}</button>
+                   <button class="action-btn-accept accept-order-btn" data-id="${escapeHtml(order.id)}">Valider & POS</button>`
                 : (isAcceptedByMe
                     ? `<div class="accepted-status-badge"><span class="mini-pulse"></span> Commande Validée</div>
                            <button class="action-btn-complete complete-order-btn" data-id="${order.id}">Servi</button>`
@@ -1277,6 +1281,17 @@ function processPreOrdersFeed(orders) {
 
         const btnAccept = card.querySelector(".accept-order-btn");
         const btnComplete = card.querySelector(".complete-order-btn");
+        const btnMute = card.querySelector(".mute-order-btn");
+
+        if (btnMute) {
+            btnMute.addEventListener("click", () => {
+                const muted = !isOrderNotificationMuted(order.id);
+                setOrderNotificationMuted(order.id, muted);
+                btnMute.classList.toggle("is-muted", muted);
+                btnMute.setAttribute("aria-pressed", String(muted));
+                btnMute.textContent = muted ? "🔔 Son désactivé" : "🔕 Muet sur cet appareil";
+            });
+        }
 
         if (btnAccept) {
             btnAccept.addEventListener("click", () => {
