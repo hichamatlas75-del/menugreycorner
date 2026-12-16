@@ -16,16 +16,14 @@ const CORS_HEADERS = {
 };
 
 const FCM_WORKER_URL = "https://greycorner-fcm.hichamatlas75.workers.dev";
-// La valeur de repli assure la continuité pendant la rotation du secret. Elle ne
-// doit plus jamais être distribuée au navigateur : configurer FCM_DISPATCH_SECRET
-// dans Pages et dans le Worker FCM, puis retirer cette valeur historique.
-const LEGACY_FCM_DISPATCH_SECRET = "greycorner_secure_2026";
+// Secrets : uniquement via variables d'environnement Cloudflare (FCM_DISPATCH_SECRET, ADMIN_KEY).
+// Aucune valeur de repli dans le code : si absente, l'accès est refusé.
 
 // ── SÉCURITÉ ADMINISTRATEUR ─────────────────────────────────────────────────
 function getAdminKey(env) {
     if (env && env.ADMIN_KEY) return String(env.ADMIN_KEY).trim();
     if (env && env.ADMIN_SECRET) return String(env.ADMIN_SECRET).trim();
-    return "greycorner2024";
+    return "";
 }
 
 
@@ -59,7 +57,7 @@ function verifyAdmin(request, env) {
     const adminKey = getAdminKey(env);
     const clientKey = (request.headers.get("X-Admin-Key") || "").trim() ||
                       (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
-    return Boolean(clientKey && clientKey === adminKey);
+    return Boolean(adminKey && clientKey && clientKey === adminKey);
 }
 
 function jsonResponse(data, status = 200) {
@@ -168,7 +166,7 @@ function generateId(prefix = "id") {
 }
 
 function getFcmDispatchSecret(env) {
-    return String((env && (env.FCM_DISPATCH_SECRET || env.FCM_SECRET)) || LEGACY_FCM_DISPATCH_SECRET).trim();
+    return String((env && (env.FCM_DISPATCH_SECRET || env.FCM_SECRET)) || "").trim();
 }
 
 // Déclencheur FCM suivi par le runtime Cloudflare : l'appel ne doit pas être
@@ -444,7 +442,7 @@ export async function onRequest(context) {
             const body = await request.json().catch(() => ({}));
             const key = (body.key || body.code || "").trim();
             const adminKey = getAdminKey(env);
-            if (key && key === adminKey) {
+            if (adminKey && key && key === adminKey) {
                 return jsonResponse({ success: true, message: "Authentification administrateur réussie." });
             }
             return errorResponse("Code d'accès administrateur incorrect.", 401);

@@ -15,13 +15,10 @@ const CORS_HEADERS = {
     "Access-Control-Allow-Headers": "Content-Type, Authorization"
 };
 
-// Le navigateur ne doit jamais connaître ce secret. La valeur historique est
-// conservée uniquement pour une rotation sans interruption : renseigner
-// FCM_DISPATCH_SECRET dans Pages et dans le Worker FCM, puis retirer ce repli.
-const LEGACY_FCM_DISPATCH_SECRET = "greycorner_secure_2026";
+// Secret uniquement via la variable d'environnement FCM_DISPATCH_SECRET (jamais dans le code).
 
 function getDispatchSecret(env) {
-    return String((env && (env.FCM_DISPATCH_SECRET || env.FCM_SECRET)) || LEGACY_FCM_DISPATCH_SECRET).trim();
+    return String((env && (env.FCM_DISPATCH_SECRET || env.FCM_SECRET)) || "").trim();
 }
 
 function isAuthorizedDispatcher(request, env) {
