@@ -490,15 +490,19 @@ let activeCallsList = [];
 let activePreOrdersList = loadPreOrdersCache();
 let globalWaiters = [];
 
+function hasAnyPendingOrders(excludeId = null) {
+    const excludeStr = excludeId ? String(excludeId) : null;
+    return (activePreOrdersList || []).some(o =>
+        o && o.status === "pending" && !isOrderNotificationMuted(o.id) && (!excludeStr || String(o.id) !== excludeStr)
+    );
+}
+
 function hasAnyPendingAlerts(excludeId = null) {
     const excludeStr = excludeId ? String(excludeId) : null;
     const hasPendingCall = (activeCallsList || []).some(c =>
         c && c.status === "pending" && (!excludeStr || String(c.id) !== excludeStr)
     );
-    const hasPendingOrder = (activePreOrdersList || []).some(o =>
-        o && o.status === "pending" && !isOrderNotificationMuted(o.id) && (!excludeStr || String(o.id) !== excludeStr)
-    );
-    return hasPendingCall || hasPendingOrder;
+    return hasPendingCall || hasAnyPendingOrders(excludeId);
 }
 
 let isReconnecting = false;
@@ -646,10 +650,13 @@ function playAlertSound(kind = "call") {
 
 function stopAlertRinging(id) {
     const isGlobalKeyword = !id || id === "all" || id === "pending_reminder" || id === "calls" || id === "orders";
-    const stillHasOtherPending = hasAnyPendingAlerts(isGlobalKeyword ? null : id);
+    const excludeId = isGlobalKeyword ? null : id;
+    const stillHasOtherPending = hasAnyPendingAlerts(excludeId);
+    const stillHasPendingOrders = hasAnyPendingOrders(excludeId);
     const shouldStopAll = (!id || id === "all") || !stillHasOtherPending;
 
-    // 1. Stopper audio HTML5 & vibration uniquement s'il n'y a plus d'autre alerte pending
+    // 1. Stopper les pistes en boucle (order/urgent) dès qu'il n'y a plus de précommande non muette,
+    //    même si un appel serveur reste en attente, et couper tous les sons s'il n'y a plus rien pending.
     if (shouldStopAll) {
         try {
             Object.values(alertSounds).forEach(a => {
@@ -660,6 +667,12 @@ function stopAlertRinging(id) {
         if (typeof navigator !== "undefined" && navigator.vibrate) {
             try { navigator.vibrate(0); } catch(e) {}
         }
+    } else if (!stillHasPendingOrders || id === "orders") {
+        try {
+            [alertSounds.order, alertSounds.urgent].forEach(a => {
+                if (a) { a.pause(); a.currentTime = 0; }
+            });
+        } catch(e) {}
     }
 
     // 2. Passerelle Android Native
@@ -1647,6 +1660,7 @@ function startPendingAlertWatchdog() {
         });
         const hasPendingOrders = (activePreOrdersList || []).some(o => {
             if (o.status !== "pending") return false;
+            if (isOrderNotificationMuted(o.id)) return false;
             const age = o.createdAt ? (now - parseSafeDate(o.createdAt).getTime()) : 0;
             return age >= 0 && age < maxAgeMs;
         });

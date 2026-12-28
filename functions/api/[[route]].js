@@ -23,6 +23,7 @@ const FCM_WORKER_URL = "https://greycorner-fcm.hichamatlas75.workers.dev";
 function getAdminKey(env) {
     if (env && env.ADMIN_KEY) return String(env.ADMIN_KEY).trim();
     if (env && env.ADMIN_SECRET) return String(env.ADMIN_SECRET).trim();
+    if (env && env.ADMIN_key) return String(env.ADMIN_key).trim();
     return "";
 }
 
