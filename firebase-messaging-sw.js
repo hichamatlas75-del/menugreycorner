@@ -3,8 +3,8 @@
 // Reçoit les notifications Push en arrière-plan (application et écran fermés)
 // ============================================================================
 
-const SW_VERSION = "fcm-sw-v7.6";
-const CACHE_NAME = "waiter-cache-v7.6";
+const SW_VERSION = "fcm-sw-v7.7";
+const CACHE_NAME = "waiter-cache-v7.7";
 
 // 1. Chargement des bibliothèques officielles Firebase compat
 importScripts("https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js");
@@ -98,7 +98,8 @@ self.addEventListener("fetch", (event) => {
             })
             .catch(async () => {
                 const cached = await caches.match(event.request)
-                    || (isNavigate && url.pathname.startsWith("/waiter") ? await caches.match("/waiter") : null);
+                    || await caches.match(event.request, { ignoreSearch: true })
+                    || (isNavigate && url.pathname.startsWith("/waiter") ? await caches.match("/waiter", { ignoreSearch: true }) : null);
                 if (cached) return cached;
                 return new Response("Hors ligne — veuillez vérifier votre connexion et réessayer.", {
                     status: 503,

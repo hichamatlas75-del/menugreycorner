@@ -8,23 +8,108 @@ import { menuData } from "../../js/data/menu-data.js";
  * ============================================================================
  */
 
-const CORS_HEADERS = {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Requested-With, X-Admin-Key",
-    "Access-Control-Max-Age": "86400"
-};
+function getCorsHeaders(request) {
+    const origin = (request && request.headers && request.headers.get("Origin")) || "";
+    let allowOrigin = "https://menugreycorner.pages.dev";
+    if (origin) {
+        try {
+            const parsed = new URL(origin);
+            const host = parsed.hostname.toLowerCase();
+            if (
+                host.endsWith(".pages.dev")
+                || host.includes("greycorner")
+                || host === "localhost"
+                || host === "127.0.0.1"
+            ) {
+                allowOrigin = origin;
+            }
+        } catch (e) {
+            if (origin === "null") allowOrigin = "null";
+        }
+    }
+    return {
+        "Access-Control-Allow-Origin": allowOrigin,
+        "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Requested-With, X-Admin-Key, X-Waiter-Key",
+        "Access-Control-Max-Age": "86400",
+        "Vary": "Origin"
+    };
+}
 
 const FCM_WORKER_URL = "https://greycorner-fcm.hichamatlas75.workers.dev";
-// Secrets : uniquement via variables d'environnement Cloudflare (FCM_DISPATCH_SECRET, ADMIN_KEY).
+// Secrets : uniquement via variables d'environnement Cloudflare (FCM_DISPATCH_SECRET, ADMIN_KEY, WAITER_KEY optionnel).
 // Aucune valeur de repli dans le code : si absente, l'accès est refusé.
 
-// ── SÉCURITÉ ADMINISTRATEUR ─────────────────────────────────────────────────
+// ── SÉCURITÉ ADMINISTRATEUR & STAFF ─────────────────────────────────────────
+function timingSafeEqual(a, b) {
+    const s1 = String(a || "");
+    const s2 = String(b || "");
+    if (!s1 || !s2) return false;
+    const len = Math.max(s1.length, s2.length);
+    let diff = s1.length ^ s2.length;
+    for (let i = 0; i < len; i++) {
+        diff |= (s1.charCodeAt(i) || 0) ^ (s2.charCodeAt(i) || 0);
+    }
+    return diff === 0;
+}
+
 function getAdminKey(env) {
     if (env && env.ADMIN_KEY) return String(env.ADMIN_KEY).trim();
     if (env && env.ADMIN_SECRET) return String(env.ADMIN_SECRET).trim();
     if (env && env.ADMIN_key) return String(env.ADMIN_key).trim();
     return "";
+}
+
+function getWaiterKey(env) {
+    if (env && env.WAITER_KEY) return String(env.WAITER_KEY).trim();
+    if (env && env.WAITER_SECRET) return String(env.WAITER_SECRET).trim();
+    return "";
+}
+
+// Anti-bruteforce en mémoire (isolate) sur /api/admin/verify
+const ADMIN_VERIFY_MAX_ATTEMPTS = 5;
+const ADMIN_VERIFY_WINDOW_MS = 5 * 60 * 1000;
+const _adminVerifyAttempts = new Map();
+
+function checkAdminRateLimit(request) {
+    const ip = (request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "unknown").split(",")[0].trim();
+    const now = Date.now();
+    const entry = _adminVerifyAttempts.get(ip);
+    if (!entry || now > entry.resetAt) {
+        return { ip, allowed: true, retryAfterSec: 0 };
+    }
+    if (entry.count >= ADMIN_VERIFY_MAX_ATTEMPTS) {
+        return { ip, allowed: false, retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)) };
+    }
+    return { ip, allowed: true, retryAfterSec: 0 };
+}
+
+function recordAdminAttempt(ip, success) {
+    if (success) {
+        _adminVerifyAttempts.delete(ip);
+        return;
+    }
+    const now = Date.now();
+    const entry = _adminVerifyAttempts.get(ip);
+    if (!entry || now > entry.resetAt) {
+        _adminVerifyAttempts.set(ip, { count: 1, resetAt: now + ADMIN_VERIFY_WINDOW_MS });
+    } else {
+        entry.count += 1;
+    }
+    if (_adminVerifyAttempts.size > 500) {
+        for (const [k, v] of _adminVerifyAttempts) {
+            if (now > v.resetAt) _adminVerifyAttempts.delete(k);
+        }
+    }
+}
+
+function slugifyCategoryName(name) {
+    return String(name || "")
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
 }
 
 
@@ -58,21 +143,27 @@ function verifyAdmin(request, env) {
     const adminKey = getAdminKey(env);
     const clientKey = (request.headers.get("X-Admin-Key") || "").trim() ||
                       (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
-    return Boolean(adminKey && clientKey && clientKey === adminKey);
+    return timingSafeEqual(clientKey, adminKey);
 }
 
-function jsonResponse(data, status = 200) {
+// Vérification Staff (serveurs) : toujours autorisé pour l'admin ;
+// si WAITER_KEY est défini dans Cloudflare, exige X-Waiter-Key (rétrocompatible sinon).
+function verifyStaff(request, env) {
+    if (verifyAdmin(request, env)) return true;
+    const waiterKey = getWaiterKey(env);
+    if (!waiterKey) return true;
+    const supplied = (request.headers.get("X-Waiter-Key") || "").trim();
+    return timingSafeEqual(supplied, waiterKey);
+}
+
+function jsonResponseWithHeaders(corsHeaders, data, status = 200) {
     return new Response(JSON.stringify(data), {
         status,
         headers: {
-            ...CORS_HEADERS,
+            ...corsHeaders,
             "Content-Type": "application/json; charset=utf-8"
         }
     });
-}
-
-function errorResponse(message, status = 400, extra = {}) {
-    return jsonResponse({ error: message, message, success: false, ...extra }, status);
 }
 
 // Normalisation des numéros de téléphone (marocain: 06... / 07...)
@@ -174,6 +265,10 @@ function getFcmDispatchSecret(env) {
 // abandonné lorsque la réponse API a déjà été renvoyée au client.
 function dispatchFcmNotification(context, type, title, body, tableId, docId, options = {}) {
     const secret = getFcmDispatchSecret(context.env);
+    if (!secret) {
+        console.warn("FCM Dispatch Skipped: FCM_DISPATCH_SECRET manquant dans l'environnement Cloudflare.");
+        return Promise.resolve();
+    }
     const payload = {
         type,
         title,
@@ -409,10 +504,13 @@ async function ensureDb(db) {
 export async function onRequest(context) {
     const { request, env } = context;
     const url = new URL(request.url);
+    const corsHeaders = getCorsHeaders(request);
+    const jsonResponse = (data, status = 200) => jsonResponseWithHeaders(corsHeaders, data, status);
+    const errorResponse = (message, status = 400, extra = {}) => jsonResponse({ error: message, message, success: false, ...extra }, status);
 
     // Gérer les requêtes CORS préliminaires (OPTIONS)
     if (request.method === "OPTIONS") {
-        return new Response(null, { status: 204, headers: CORS_HEADERS });
+        return new Response(null, { status: 204, headers: corsHeaders });
     }
 
     const db = env.DB;
@@ -440,12 +538,18 @@ export async function onRequest(context) {
 
         // ── 0.1 Authentification Administrateur (/api/admin/verify) ───────────
         if (segments[0] === "admin" && segments[1] === "verify" && request.method === "POST") {
+            const rl = checkAdminRateLimit(request);
+            if (!rl.allowed) {
+                return errorResponse(`Trop de tentatives. Réessayez dans ${rl.retryAfterSec} secondes.`, 429, { retryAfter: rl.retryAfterSec });
+            }
             const body = await request.json().catch(() => ({}));
-            const key = (body.key || body.code || "").trim();
+            const key = String(body.key || body.code || "").trim();
             const adminKey = getAdminKey(env);
-            if (adminKey && key && key === adminKey) {
+            if (timingSafeEqual(key, adminKey)) {
+                recordAdminAttempt(rl.ip, true);
                 return jsonResponse({ success: true, message: "Authentification administrateur réussie." });
             }
+            recordAdminAttempt(rl.ip, false);
             return errorResponse("Code d'accès administrateur incorrect.", 401);
         }
 
@@ -564,10 +668,16 @@ export async function onRequest(context) {
 
             // PATCH /api/calls/:id (ou POST/PUT pour compatibilité)
             if ((request.method === "PATCH" || request.method === "POST" || request.method === "PUT") && segments.length === 2) {
+                if (!verifyStaff(request, env)) {
+                    return errorResponse("Accès non autorisé : clé staff requise.", 401);
+                }
                 const callId = segments[1];
-                const body = await request.json();
-                const status = body.status;
-                const waiterId = body.waiterId || "";
+                const body = await request.json().catch(() => ({}));
+                const status = String(body.status || "").trim();
+                if (!["pending", "accepted", "completed", "ignored", "cancelled"].includes(status)) {
+                    return errorResponse("Statut d'appel invalide.", 400);
+                }
+                const waiterId = typeof body.waiterId === "string" ? body.waiterId.trim().slice(0, 80) : "";
                 const now = new Date().toISOString();
 
                 if (status === "accepted") {
@@ -646,11 +756,20 @@ export async function onRequest(context) {
                     if (!itemName || itemName.length > 200) return errorResponse("Le nom d'un article est invalide.");
                     if (!Number.isInteger(qty) || qty < 1 || qty > 99) return errorResponse("La quantité de chaque article doit être comprise entre 1 et 99.");
                     if (itemNote.length > 300) return errorResponse("La note d'un article dépasse 300 caractères.");
-                    const catalogName = typeof item.catalogName === "string" ? item.catalogName.trim() : itemName.split(" (")[0].trim();
+                    const rawCatalogName = typeof item.catalogName === "string" ? item.catalogName.trim() : "";
+                    const fallbackBaseName = itemName.split(" (")[0].trim();
                     const categoryId = typeof item.categoryId === "string" ? item.categoryId.trim() : "";
-                    const category = menuData.find(entry => entry.id === categoryId);
-                    const catalogItem = (category ? category.items : menuData.flatMap(entry => entry.items))
-                        .find(entry => entry.name && entry.name.fr && entry.name.fr.trim().toLocaleLowerCase() === catalogName.toLocaleLowerCase());
+                    const category = categoryId
+                        ? menuData.find(entry => entry.id === categoryId || slugifyCategoryName(entry.category && entry.category.fr) === categoryId)
+                        : null;
+                    const searchPool = category ? category.items : menuData.flatMap(entry => entry.items);
+                    const matchByName = (candidate) => {
+                        if (!candidate) return null;
+                        const target = candidate.toLocaleLowerCase();
+                        return searchPool.find(entry => entry.name && entry.name.fr && entry.name.fr.trim().toLocaleLowerCase() === target) || null;
+                    };
+                    const catalogItem = matchByName(rawCatalogName) || matchByName(itemName) || matchByName(fallbackBaseName);
+                    const catalogName = (catalogItem && catalogItem.name && catalogItem.name.fr) ? catalogItem.name.fr.trim() : (rawCatalogName || fallbackBaseName);
                     if (!catalogItem) return errorResponse(`Article inconnu dans le menu : ${catalogName || itemName}.`);
                     const rawCatalogPrice = catalogItem.price === "Inclus" ? 0 : Number(catalogItem.price);
                     if (!Number.isFinite(rawCatalogPrice) || rawCatalogPrice < 0) return errorResponse(`Le prix de l'article « ${catalogName} » n'est pas disponible.`);
@@ -773,33 +892,43 @@ export async function onRequest(context) {
 
             // PATCH /api/orders/:id (ou POST/PUT pour compatibilité)
             if ((request.method === "PATCH" || request.method === "POST" || request.method === "PUT") && segments.length === 2) {
+                if (!verifyStaff(request, env)) {
+                    return errorResponse("Accès non autorisé : clé staff requise.", 401);
+                }
                 const orderId = segments[1];
-                const body = await request.json();
+                const body = await request.json().catch(() => ({}));
                 const now = new Date().toISOString();
 
                 if (body.loyaltyCredited !== undefined) {
+                    if (!verifyAdmin(request, env)) {
+                        return errorResponse("Accès non autorisé : modification directe de loyaltyCredited réservée à l'administrateur.", 401);
+                    }
                     await db.prepare("UPDATE pre_orders SET loyaltyCredited = ? WHERE id = ?")
                         .bind(body.loyaltyCredited ? 1 : 0, orderId).run();
                 }
 
                 if (body.status) {
-                    if (body.status === "accepted") {
+                    const status = String(body.status).trim();
+                    if (!["pending", "accepted", "completed", "cancelled"].includes(status)) {
+                        return errorResponse("Statut de commande invalide.", 400);
+                    }
+                    if (status === "accepted") {
                         const result = await db.prepare("UPDATE pre_orders SET status = ?, assignedTo = ?, acceptedAt = ? WHERE id = ? AND status = 'pending'")
-                            .bind(body.status, body.waiterId || "", now, orderId).run();
+                            .bind(status, typeof body.waiterId === "string" ? body.waiterId.trim().slice(0, 80) : "", now, orderId).run();
                         if (!result.meta || result.meta.changes !== 1) {
                             const existing = await db.prepare("SELECT status, assignedTo FROM pre_orders WHERE id = ?").bind(orderId).first();
                             if (!existing) return errorResponse("Commande introuvable.", 404);
                             return errorResponse("Cette commande est déjà prise en charge.", 409, { code: "ALREADY_ACCEPTED", status: existing.status, assignedTo: existing.assignedTo || "" });
                         }
                         dispatchFcmNotification(context, "CANCEL_ALERT", "Commande validée", "Validée", 0, orderId);
-                    } else if (body.status === "completed") {
+                    } else if (status === "completed") {
                         await db.prepare("UPDATE pre_orders SET status = ?, completedAt = ? WHERE id = ?")
-                            .bind(body.status, now, orderId).run();
+                            .bind(status, now, orderId).run();
                         dispatchFcmNotification(context, "CANCEL_ALERT", "Commande servie", "Servie", 0, orderId);
                     } else {
                         await db.prepare("UPDATE pre_orders SET status = ? WHERE id = ?")
-                            .bind(body.status, orderId).run();
-                        if (body.status === "cancelled") {
+                            .bind(status, orderId).run();
+                        if (status === "cancelled") {
                             dispatchFcmNotification(context, "CANCEL_ALERT", "Commande annulée", "Annulée", 0, orderId);
                         }
                     }
@@ -820,10 +949,14 @@ export async function onRequest(context) {
 
             // POST ou PATCH /api/tables/:id
             if ((request.method === "POST" || request.method === "PATCH") && segments.length === 2) {
+                if (!verifyStaff(request, env)) {
+                    return errorResponse("Accès non autorisé : clé staff requise.", 401);
+                }
                 const tableId = parseInt(segments[1], 10);
-                const body = await request.json();
-                const assignedTo = body.assignedTo !== undefined ? body.assignedTo : "";
-                const status = body.status !== undefined ? body.status : "libre";
+                if (!Number.isInteger(tableId)) return errorResponse("Numéro de table invalide.", 400);
+                const body = await request.json().catch(() => ({}));
+                const assignedTo = body.assignedTo !== undefined ? String(body.assignedTo).trim().slice(0, 80) : "";
+                const status = body.status !== undefined ? String(body.status).trim().slice(0, 40) : "libre";
                 const now = new Date().toISOString();
 
                 await db.prepare("UPDATE tables SET assignedTo = ?, status = ?, updatedAt = ? WHERE id = ?")
@@ -840,13 +973,39 @@ export async function onRequest(context) {
 
             // A. Membres (/api/loyalty/members)
             if (sub === "members") {
-                // GET /api/loyalty/members : Liste tous les membres (pour Admin) OU fiche individuelle si ?phone=...
+                // GET /api/loyalty/members : Liste complète (Admin uniquement), fiche individuelle (?phone=), ou recherche ciblée (?q= pour serveur)
                 if (request.method === "GET" && segments.length === 2) {
                     const qPhone = normalizePhone(url.searchParams.get("phone") || "");
                     if (qPhone) {
                         const member = await findMemberByPhone(db, qPhone);
                         if (member) member.vipTier = getVipTier(member.points);
                         return jsonResponse({ success: true, member: member || null });
+                    }
+                    const searchQuery = (url.searchParams.get("q") || "").trim();
+                    if (searchQuery) {
+                        if (!verifyStaff(request, env)) {
+                            return errorResponse("Accès non autorisé : clé staff requise.", 401);
+                        }
+                        if (searchQuery.length < 3) {
+                            return jsonResponse({ success: true, members: [] });
+                        }
+                        const qDigits = searchQuery.replace(/\D/g, "");
+                        let results = [];
+                        if (qDigits.length >= 4) {
+                            results = (await db.prepare(
+                                "SELECT * FROM loyalty_members WHERE phone LIKE ? ORDER BY points DESC LIMIT 5"
+                            ).bind(`%${qDigits}%`).all()).results || [];
+                        }
+                        if (results.length === 0) {
+                            results = (await db.prepare(
+                                "SELECT * FROM loyalty_members WHERE LOWER(firstName) LIKE LOWER(?) ORDER BY points DESC LIMIT 5"
+                            ).bind(`%${searchQuery}%`).all()).results || [];
+                        }
+                        const enriched = results.map(m => ({ ...m, vipTier: getVipTier(m.points) }));
+                        return jsonResponse({ success: true, members: enriched });
+                    }
+                    if (!verifyAdmin(request, env)) {
+                        return errorResponse("Accès non autorisé : clé administrateur requise pour consulter la liste complète des membres.", 401);
                     }
                     const { results } = await db.prepare("SELECT * FROM loyalty_members ORDER BY points DESC").all();
                     const enriched = (results || []).map(m => ({ ...m, vipTier: getVipTier(m.points) }));
@@ -931,9 +1090,11 @@ export async function onRequest(context) {
                         return jsonResponse({ success: true, member: existing, isNew: false, lockInfo });
                     }
 
-                    const firstName = (body.firstName || body.name || "Client").trim();
-                    const source = body.source || "qr_menu";
-                    const welcomeBonus = 20;
+                    const firstName = (body.firstName || body.name || "Client").trim().slice(0, 80);
+                    const source = String(body.source || "qr_menu").trim().slice(0, 40);
+                    const statCfg = await getStaticDataCached(db);
+                    const cfgBonus = Number(statCfg && statCfg.loyaltyConfig && statCfg.loyaltyConfig.welcomeBonus);
+                    const welcomeBonus = Number.isFinite(cfgBonus) ? Math.min(500, Math.max(0, Math.round(cfgBonus))) : 20;
                     const now = new Date().toISOString();
 
                     const newMember = {
@@ -956,8 +1117,8 @@ export async function onRequest(context) {
 
                     const insertTx = db.prepare(`
                         INSERT INTO loyalty_transactions (id, phone, type, pointsDelta, amountDH, tableNumber, orderId, validatedBy, note, createdAt)
-                        VALUES (?, ?, 'WELCOME', ?, 0, '', '', 'system', 'Cadeau de bienvenue (+20 pts)', ?)
-                    `).bind(txId, phone, welcomeBonus, now);
+                        VALUES (?, ?, 'WELCOME', ?, 0, '', '', 'system', ?, ?)
+                    `).bind(txId, phone, welcomeBonus, `Cadeau de bienvenue (+${welcomeBonus} pts)`, now);
 
                     await db.batch([insertMember, insertTx]);
                     return jsonResponse({ success: true, member: newMember, isNew: true });
@@ -966,16 +1127,27 @@ export async function onRequest(context) {
 
             // B. Crédit de points (/api/loyalty/credit) — Calcul dynamique avec Paliers VIP
             if (sub === "credit" && request.method === "POST") {
-                const body = await request.json();
+                if (!verifyStaff(request, env)) {
+                    return errorResponse("Accès non autorisé : clé staff requise.", 401);
+                }
+                const body = await request.json().catch(() => ({}));
                 const phone = normalizePhone(body.phone);
                 if (!phone || phone.length < 8) return errorResponse("Numéro de téléphone invalide.");
 
                 const amountDH = parseFloat(body.amountDH || body.amount) || 0;
-                if (amountDH <= 0) return errorResponse("Montant de l'addition invalide (doit être supérieur à 0 DH).");
-                const tableNumber = body.tableNumber ? String(body.tableNumber).trim() : "";
-                const orderId = body.orderId || "";
-                const validatedBy = body.validatedBy || "waiter";
+                if (amountDH <= 0 || amountDH > 100000) return errorResponse("Montant de l'addition invalide (doit être compris entre 1 et 100 000 DH).");
+                const tableNumber = body.tableNumber ? String(body.tableNumber).trim().slice(0, 40) : "";
+                const orderId = body.orderId ? String(body.orderId).trim().slice(0, 100) : "";
+                const validatedBy = String(body.validatedBy || "waiter").trim().slice(0, 80);
                 const now = new Date().toISOString();
+
+                // Empêcher le double crédit d'une même commande
+                if (orderId) {
+                    const orderCheck = await db.prepare("SELECT loyaltyCredited FROM pre_orders WHERE id = ?").bind(orderId).first();
+                    if (orderCheck && Number(orderCheck.loyaltyCredited) === 1) {
+                        return errorResponse("Les points de cette commande ont déjà été validés.", 409);
+                    }
+                }
 
                 // 🛑 1. RÈGLE ANTIFRAUDE INFRANCHISSABLE POUR LES SERVEURS ET CLIENTS (< 2h)
                 // L'ADMINISTRATEUR EST AUTHENTIFIÉ PAR CLÉ SECRÈTE SERVEUR (HEADER X-Admin-Key ou Bearer)
@@ -1023,8 +1195,11 @@ export async function onRequest(context) {
                 const canonicalPhone = member.phone;
 
                 // 👑 PALIERS VIP : Déterminer le palier et appliquer le multiplicateur de points selon le solde de points actuel
+                const statCfg = await getStaticDataCached(db);
+                const cfgRate = Number(statCfg && statCfg.loyaltyConfig && statCfg.loyaltyConfig.pointsPerDH);
+                const pointsPerDH = (Number.isFinite(cfgRate) && cfgRate > 0 && cfgRate <= 10) ? cfgRate : 1;
                 const vipTier = getVipTier(member.points);
-                const pointsToAdd = Math.max(1, Math.round(amountDH * (vipTier.ratio || 1.0)));
+                const pointsToAdd = Math.max(1, Math.round(amountDH * pointsPerDH * (vipTier.ratio || 1.0)));
 
                 // 🚨 2. RÈGLE DE SÉCURITÉ DIRECTION : MONTANT > 100 DH OU POINTS > 100 PTS PAR UN SERVEUR
                 // LE MONTANT PASSE TOUJOURS (encaissement validé), mais les points sont mis en attente de validation par l'administrateur !
@@ -1106,14 +1281,22 @@ export async function onRequest(context) {
                 }, 200);
             }
 
-            // C. Déblocage récompense (/api/loyalty/redeem) — Palier 1 (500 pts Boisson Chaude) ou Palier 2 (1000 pts Jus Frais)
+            // C. Déblocage récompense (/api/loyalty/redeem) — Palier 1 (Boisson Chaude) ou Palier 2 (Jus Frais)
             if (sub === "redeem" && request.method === "POST") {
-                const body = await request.json();
+                if (!verifyStaff(request, env)) {
+                    return errorResponse("Accès non autorisé : clé staff requise.", 401);
+                }
+                const body = await request.json().catch(() => ({}));
                 const phone = normalizePhone(body.phone);
+                if (!phone || phone.length < 8) return errorResponse("Numéro de téléphone invalide.");
+
+                const statCfg = await getStaticDataCached(db);
+                const cfgThreshold = Number(statCfg && statCfg.loyaltyConfig && statCfg.loyaltyConfig.rewardThreshold);
+                const baseCost = (Number.isFinite(cfgThreshold) && cfgThreshold >= 50 && cfgThreshold <= 5000) ? Math.round(cfgThreshold) : 500;
 
                 const rewardType = (body.rewardType || body.reward || "").toLowerCase();
-                const isJuice = rewardType === "juice" || rewardType === "jus" || parseInt(body.points, 10) === 1000;
-                const cost = isJuice ? 1000 : 500;
+                const isJuice = rewardType === "juice" || rewardType === "jus" || parseInt(body.points, 10) === baseCost * 2;
+                const cost = isJuice ? baseCost * 2 : baseCost;
                 const rewardTitle = isJuice ? "🍹 Jus de Fruits Frais au choix" : "☕ Boisson Chaude au choix";
                 const rewardNote = `${rewardTitle} accordée (-${cost} pts)`;
 
@@ -1209,8 +1392,11 @@ export async function onRequest(context) {
                 return jsonResponse({ success: true, newTotal: updated ? updated.points : 0, member: updated });
             }
 
-            // E. Transactions (/api/loyalty/transactions)
+            // E. Transactions (/api/loyalty/transactions — Admin uniquement)
             if (sub === "transactions" && request.method === "GET") {
+                if (!verifyAdmin(request, env)) {
+                    return errorResponse("Accès non autorisé : clé administrateur requise.", 401);
+                }
                 const phone = normalizePhone(url.searchParams.get("phone") || "");
                 let results;
                 if (phone) {
@@ -1240,9 +1426,12 @@ export async function onRequest(context) {
                 }
             }
 
-            // G. Alertes & Contrôle Serveurs (/api/loyalty/alerts) — Transactions > 100 pts
+            // G. Alertes & Contrôle Serveurs (/api/loyalty/alerts — Admin uniquement)
             if (sub === "alerts") {
                 if (request.method === "GET") {
+                    if (!verifyAdmin(request, env)) {
+                        return errorResponse("Accès non autorisé : clé administrateur requise.", 401);
+                    }
                     const rows = (await db.prepare(`
                         SELECT t.*, m.firstName as memberName
                         FROM loyalty_transactions t
@@ -1277,6 +1466,19 @@ export async function onRequest(context) {
                     const now = new Date().toISOString();
 
                     if (action === "verify") {
+                        const markResult = await db.prepare(`
+                            UPDATE loyalty_transactions 
+                            SET validatedBy = validatedBy || ' [VÉRIFIÉ & CRÉDITÉ ADMIN]',
+                                note = REPLACE(COALESCE(note, ''), '[EN ATTENTE VALIDATION ADMIN >100 PTS]', '[VALIDÉ & CRÉDITÉ ADMIN]')
+                            WHERE id = ?
+                              AND validatedBy NOT LIKE '%VÉRIFIÉ%'
+                              AND validatedBy NOT LIKE '%RECTIFIÉ%'
+                              AND validatedBy NOT LIKE '%REJETÉ%'
+                              AND type != 'REJECTED'
+                        `).bind(txId).run();
+                        if (!markResult.meta || markResult.meta.changes !== 1) {
+                            return errorResponse("Cette transaction a déjà été traitée par la direction.", 409);
+                        }
                         const isActuallyPending = tx.note && tx.note.includes("[EN ATTENTE VALIDATION ADMIN");
                         if (isActuallyPending) {
                             const member = await findMemberByPhone(db, tx.phone);
@@ -1293,23 +1495,36 @@ export async function onRequest(context) {
                                 `).bind(tx.pointsDelta, tx.pointsDelta, now, member.phone).run();
                             }
                         }
-                        await db.prepare(`
-                            UPDATE loyalty_transactions 
-                            SET validatedBy = validatedBy || ' [VÉRIFIÉ & CRÉDITÉ ADMIN]',
-                                note = REPLACE(COALESCE(note, ''), '[EN ATTENTE VALIDATION ADMIN >100 PTS]', '[VALIDÉ & CRÉDITÉ ADMIN]')
-                            WHERE id = ?
-                        `).bind(txId).run();
-                        return jsonResponse({ success: true, message: `✅ Transaction validée : +${tx.pointsDelta} points crédités au client.` });
+                        return jsonResponse({ success: true, pointsCredited: tx.pointsDelta, message: `✅ Transaction validée : +${tx.pointsDelta} points crédités au client.` });
                     }
 
                     if (action === "rectify") {
                         const member = await findMemberByPhone(db, tx.phone);
+                        const statCfg = await getStaticDataCached(db);
+                        const cfgRate = Number(statCfg && statCfg.loyaltyConfig && statCfg.loyaltyConfig.pointsPerDH);
+                        const pointsPerDH = (Number.isFinite(cfgRate) && cfgRate > 0 && cfgRate <= 10) ? cfgRate : 1;
                         const vipTier = getVipTier(member ? member.points : 0);
-                        const amountDH = Math.max(0, parseFloat(body.newAmountDH || body.newPoints) || 0);
+                        const amountDH = Math.max(0, parseFloat(body.newAmountDH !== undefined ? body.newAmountDH : body.newPoints) || 0);
                         // Calcul dynamique des points respectant le palier VIP du client
                         const finalPoints = (body.exactPoints !== undefined && !isNaN(parseInt(body.exactPoints, 10)))
                             ? Math.max(0, parseInt(body.exactPoints, 10))
-                            : Math.max(1, Math.round(amountDH * (vipTier.ratio || 1.0)));
+                            : (amountDH > 0 ? Math.max(1, Math.round(amountDH * pointsPerDH * (vipTier.ratio || 1.0))) : 0);
+
+                        const markResult = await db.prepare(`
+                            UPDATE loyalty_transactions 
+                            SET pointsDelta = ?,
+                                amountDH = ?,
+                                validatedBy = validatedBy || ' [RECTIFIÉ & CRÉDITÉ ADMIN]',
+                                note = '[RECTIFIÉ & CRÉDITÉ ADMIN +' || ? || ' PTS (' || ? || ' x' || ? || ')] (Initialement demandé: ' || ? || ' pts) — ' || REPLACE(COALESCE(note, ''), '[EN ATTENTE VALIDATION ADMIN >100 PTS]', '[RECTIFIÉ]')
+                            WHERE id = ?
+                              AND validatedBy NOT LIKE '%VÉRIFIÉ%'
+                              AND validatedBy NOT LIKE '%RECTIFIÉ%'
+                              AND validatedBy NOT LIKE '%REJETÉ%'
+                              AND type != 'REJECTED'
+                        `).bind(finalPoints, amountDH, finalPoints, vipTier.name, vipTier.ratio, tx.pointsDelta, txId).run();
+                        if (!markResult.meta || markResult.meta.changes !== 1) {
+                            return errorResponse("Cette transaction a déjà été traitée par la direction.", 409);
+                        }
 
                         if (finalPoints > 0) {
                             if (!member) {
@@ -1325,15 +1540,13 @@ export async function onRequest(context) {
                                 `).bind(finalPoints, finalPoints, now, member.phone).run();
                             }
                         }
-                        await db.prepare(`
-                            UPDATE loyalty_transactions 
-                            SET pointsDelta = ?,
-                                amountDH = ?,
-                                validatedBy = validatedBy || ' [RECTIFIÉ & CRÉDITÉ ADMIN]',
-                                note = '[RECTIFIÉ & CRÉDITÉ ADMIN +' || ? || ' PTS (' || ? || ' x' || ? || ')] (Initialement demandé: ' || ? || ' pts) — ' || REPLACE(COALESCE(note, ''), '[EN ATTENTE VALIDATION ADMIN >100 PTS]', '[RECTIFIÉ]')
-                            WHERE id = ?
-                        `).bind(finalPoints, amountDH, finalPoints, vipTier.name, vipTier.ratio, tx.pointsDelta, txId).run();
-                        return jsonResponse({ success: true, message: `✅ Transaction rectifiée : +${finalPoints} points crédités au client (${vipTier.name} x${vipTier.ratio}).` });
+                        return jsonResponse({
+                            success: true,
+                            pointsCredited: finalPoints,
+                            amountDH,
+                            vipTier,
+                            message: `✅ Rectification effectuée (${amountDH} DH) : +${finalPoints} points crédités au client (${vipTier.name} x${vipTier.ratio}).`
+                        });
                     }
 
                     if (action === "reject") {

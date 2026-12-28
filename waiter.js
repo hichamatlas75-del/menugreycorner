@@ -78,7 +78,11 @@ function setOrderNotificationMuted(orderId, muted) {
         if (ai && typeof ai.setAlertMuted === "function") ai.setAlertMuted(id, muted);
     } catch (e) {}
 
-    if (muted) stopAlertRinging(id);
+    if (muted) {
+        stopAlertRinging(id);
+    } else if (hasAnyPendingOrders()) {
+        hadPendingAlerts = true;
+    }
 }
 
 let waiterSwRegistration = null;
@@ -421,9 +425,10 @@ function savePreOrdersCache(newOrders) {
     newOrders.forEach(newO => {
         if (!newO || !newO.id) return;
 
-        // Éviter de stocker les commandes des jours précédents dans le cache quotidien
+        // Conserver toujours les commandes encore actives (pending/accepted), même passées avant minuit
+        const isActiveStatus = newO.status === "pending" || newO.status === "accepted";
         const orderDateStr = newO.createdAt ? parseSafeDate(newO.createdAt).toDateString() : todayStr;
-        if (orderDateStr !== todayStr) return;
+        if (!isActiveStatus && orderDateStr !== todayStr) return;
 
         const existingIdx = currentCache.findIndex(o => o.id === newO.id);
         if (existingIdx > -1) {
@@ -451,23 +456,25 @@ function savePreOrdersCache(newOrders) {
 }
 
 function loadPreOrdersCache() {
+    const todayStr = new Date().toDateString();
     try {
         const cached = localStorage.getItem("grey_preorders_cache");
         if (cached) {
             const parsed = JSON.parse(cached);
-            if (parsed.date === new Date().toDateString()) {
-                const uniqueOrders = [];
-                const seenIds = new Set();
-                (parsed.orders || []).forEach(o => {
-                    if (o && o.id && !seenIds.has(o.id)) {
-                        seenIds.add(o.id);
-                        uniqueOrders.push(o);
-                    }
-                });
-                return uniqueOrders;
-            } else {
+            const isToday = parsed.date === todayStr;
+            const uniqueOrders = [];
+            const seenIds = new Set();
+            (parsed.orders || []).forEach(o => {
+                if (!o || !o.id || seenIds.has(o.id)) return;
+                const isActiveStatus = o.status === "pending" || o.status === "accepted";
+                if (!isToday && !isActiveStatus) return;
+                seenIds.add(o.id);
+                uniqueOrders.push(o);
+            });
+            if (!isToday && uniqueOrders.length === 0) {
                 localStorage.removeItem("grey_preorders_cache");
             }
+            return uniqueOrders;
         }
     } catch (e) {
         console.error("Error reading preorders cache:", e);
@@ -911,6 +918,7 @@ function startRealtimeHub() {
     unsubCalls = dbService.onCallsChange((calls) => {
         const todayStr = new Date().toDateString();
         const todayCalls = calls.filter(c => {
+            if (c.status === "pending" || c.status === "accepted") return true;
             const dateStr = c.createdAt ? parseSafeDate(c.createdAt).toDateString() : todayStr;
             return dateStr === todayStr;
         });
@@ -1049,24 +1057,24 @@ function processCallsFeed(calls) {
             <div class="card-top">
                 <div class="card-title-wrap">
                     <div class="table-circle" style="width:auto;padding:0 10px;border-radius:12px;font-size:0.8rem;font-weight:700;height:32px;">
-                        ${getTableZoneName(call.table)} ${call.table}
+                        ${escapeHtml(getTableZoneName(call.table))} ${escapeHtml(call.table)}
                     </div>
-                    <span class="request-badge ${badgeClasses[call.type] || "badge-waiter"}">${typeLabels[call.type] || call.type}</span>
+                    <span class="request-badge ${badgeClasses[call.type] || "badge-waiter"}">${escapeHtml(typeLabels[call.type] || call.type)}</span>
                 </div>
-                <span class="time-elapsed" data-created="${call.createdAt}">${getElapsedTimeMarkup(call.createdAt)}</span>
+                <span class="time-elapsed" data-created="${escapeHtml(call.createdAt || "")}">${getElapsedTimeMarkup(call.createdAt)}</span>
             </div>
             ${rewardClientInfo}
             ${callNoteInfo}
             <div class="card-actions">
                 ${call.status === "pending"
                 ? (call.type === "reward" && call.loyaltyPhone
-                    ? `<button class="action-btn-complete redeem-call-btn" style="background:#27ae60; font-weight:700;" data-id="${call.id}" data-phone="${call.loyaltyPhone}">🎁 Valider ${rewardTitle} (-${rewardCost} pts)</button>
-                       <button class="action-btn-accept accept-call-btn" data-id="${call.id}">S'y Rendre</button>`
-                    : `<button class="action-btn-accept accept-call-btn" data-id="${call.id}">S'y Rendre</button>`)
+                    ? `<button class="action-btn-complete redeem-call-btn" style="background:#27ae60; font-weight:700;" data-id="${escapeHtml(call.id)}" data-phone="${escapeHtml(call.loyaltyPhone)}">🎁 Valider ${rewardTitle} (-${rewardCost} pts)</button>
+                       <button class="action-btn-accept accept-call-btn" data-id="${escapeHtml(call.id)}">S'y Rendre</button>`
+                    : `<button class="action-btn-accept accept-call-btn" data-id="${escapeHtml(call.id)}">S'y Rendre</button>`)
                 : (isAcceptedByMe
                     ? `<div class="accepted-status-badge"><span class="mini-pulse"></span> En cours...</div>
-                           ${call.type === "reward" && call.loyaltyPhone ? `<button class="action-btn-complete redeem-call-btn" style="background:#27ae60; font-weight:700;" data-id="${call.id}" data-phone="${call.loyaltyPhone}">🎁 Valider ${rewardTitle} (-${rewardCost} pts)</button>` : ""}
-                           <button class="action-btn-complete complete-call-btn" data-id="${call.id}">Terminer</button>`
+                           ${call.type === "reward" && call.loyaltyPhone ? `<button class="action-btn-complete redeem-call-btn" style="background:#27ae60; font-weight:700;" data-id="${escapeHtml(call.id)}" data-phone="${escapeHtml(call.loyaltyPhone)}">🎁 Valider ${rewardTitle} (-${rewardCost} pts)</button>` : ""}
+                           <button class="action-btn-complete complete-call-btn" data-id="${escapeHtml(call.id)}">Terminer</button>`
                     : `<div class="accepted-status-badge" style="color:var(--muted);">
                              <span>👨‍🍳 Pris en charge</span>
                            </div>`
@@ -1191,14 +1199,12 @@ function processPreOrdersFeed(orders) {
                 knownOrderIds.add(order.id);
                 const orderAgeMs = order.createdAt ? (Date.now() - parseSafeDate(order.createdAt).getTime()) : 0;
                 const isRecentPending = orderAgeMs >= 0 && orderAgeMs < 15 * 60 * 1000;
-                if (!isOrdersInitialLoad || isRecentPending) {
+                if ((!isOrdersInitialLoad || isRecentPending) && !isOrderNotificationMuted(order.id)) {
                     newOrderDetected = true;
                     const zoneName   = getTableZoneName(order.table);
                     const alertTitle = `👨‍🍳 Nouvelle Précommande : ${zoneName} ${order.table}`;
                     const alertBody  = `Total : ${order.totalPrice} MAD`;
-                    if (!isOrderNotificationMuted(order.id)) {
-                        triggerAndroidAlert(order.id, "order", alertTitle, alertBody);
-                    }
+                    triggerAndroidAlert(order.id, "order", alertTitle, alertBody);
                 }
             }
         } else {
@@ -1214,32 +1220,35 @@ function processPreOrdersFeed(orders) {
         card.dataset.id = order.id;
 
         let itemsHtml = "";
-        order.items.forEach(it => {
-            const catBadge = it.category ? ` <span style="font-size: 0.72rem; color: var(--gold); margin-left: 6px; font-weight: 500;">(${it.category})</span>` : "";
+        (order.items || []).forEach(it => {
+            const catBadge = it.category ? ` <span style="font-size: 0.72rem; color: var(--gold); margin-left: 6px; font-weight: 500;">(${escapeHtml(it.category)})</span>` : "";
             itemsHtml += `
                 <div class="order-item-row">
                     <div>
-                        <span class="item-qty-lbl">${it.qty}x</span>
-                        <span class="item-name-lbl">${it.name_lang}${catBadge}</span>
+                        <span class="item-qty-lbl">${escapeHtml(it.qty)}x</span>
+                        <span class="item-name-lbl">${escapeHtml(it.name_lang || it.name || "Article")}${catBadge}</span>
                     </div>
-                    <span class="item-price-lbl">${it.price} MAD</span>
+                    <span class="item-price-lbl">${escapeHtml(it.price)} MAD</span>
                 </div>
             `;
         });
 
         let loyaltySnippet = "";
         const ptsToAdd = Math.max(1, Math.round(order.totalPrice || 0));
+        const safeOrderId = escapeHtml(order.id);
+        const safeOrderTable = escapeHtml(order.table);
+        const safeLoyaltyPhone = escapeHtml(order.loyaltyPhone || "");
         if (order.loyaltyPhone) {
             loyaltySnippet = `
                 <div class="order-loyalty-banner" style="background:rgba(201,169,110,0.1); border:1px solid rgba(201,169,110,0.3); padding:8px 10px; border-radius:8px; margin-top:8px; display:flex; justify-content:space-between; align-items:center;">
                     <div>
                         <span style="font-weight:700; color:var(--gold);">👑 ${escapeHtml(order.loyaltyName || "Client Club")}</span>
-                        <span style="font-size:0.75rem; color:var(--muted); margin-left:4px;">(${escapeHtml(order.loyaltyPhone)})</span>
+                        <span style="font-size:0.75rem; color:var(--muted); margin-left:4px;">(${safeLoyaltyPhone})</span>
                     </div>
-                    <div id="loyaltyPointsBadge_${order.id}">
+                    <div id="loyaltyPointsBadge_${safeOrderId}">
                         ${order.loyaltyCredited 
                             ? `<span style="color:#2ecc71; font-weight:700; font-size:0.84rem;">✓ Points validés (+${ptsToAdd} pts)</span>`
-                            : `<button type="button" class="action-btn-credit-loyalty" data-order-id="${order.id}" data-phone="${order.loyaltyPhone}" data-amount="${order.totalPrice}" style="padding:6px 12px; cursor:pointer; background:#27ae60; color:#fff; border:none; border-radius:6px; font-weight:700; font-size:0.82rem;">✅ Valider Points (+${ptsToAdd} pts)</button>`
+                            : `<button type="button" class="action-btn-credit-loyalty" data-order-id="${safeOrderId}" data-phone="${safeLoyaltyPhone}" data-amount="${escapeHtml(order.totalPrice)}" style="padding:6px 12px; cursor:pointer; background:#27ae60; color:#fff; border:none; border-radius:6px; font-weight:700; font-size:0.82rem;">✅ Valider Points (+${ptsToAdd} pts)</button>`
                         }
                     </div>
                 </div>
@@ -1248,10 +1257,10 @@ function processPreOrdersFeed(orders) {
             loyaltySnippet = `
                 <div class="order-loyalty-banner" style="background:rgba(255,255,255,0.03); border:1px dashed rgba(201,169,110,0.35); padding:8px 10px; border-radius:8px; margin-top:8px; display:flex; justify-content:space-between; align-items:center;">
                     <div style="font-size:0.8rem; color:var(--muted);">👑 Fidélité non renseignée</div>
-                    <div id="loyaltyPointsBadge_${order.id}">
+                    <div id="loyaltyPointsBadge_${safeOrderId}">
                         ${order.loyaltyCredited 
                             ? `<span style="color:#2ecc71; font-weight:700; font-size:0.84rem;">✓ Points validés (+${ptsToAdd} pts)</span>`
-                            : `<button type="button" class="action-btn-assign-loyalty" data-order-id="${order.id}" data-amount="${order.totalPrice}" data-table="${order.table}" style="padding:5px 10px; cursor:pointer; background:rgba(201,169,110,0.18); border:1px solid var(--gold); border-radius:6px; color:var(--gold); font-size:0.8rem; font-weight:700;">➕ Valider Points (+${ptsToAdd} pts)</button>`
+                            : `<button type="button" class="action-btn-assign-loyalty" data-order-id="${safeOrderId}" data-amount="${escapeHtml(order.totalPrice)}" data-table="${safeOrderTable}" style="padding:5px 10px; cursor:pointer; background:rgba(201,169,110,0.18); border:1px solid var(--gold); border-radius:6px; color:var(--gold); font-size:0.8rem; font-weight:700;">➕ Valider Points (+${ptsToAdd} pts)</button>`
                         }
                     </div>
                 </div>
@@ -1262,28 +1271,28 @@ function processPreOrdersFeed(orders) {
             <div class="card-top">
                 <div class="card-title-wrap">
                     <div class="table-circle" style="width:auto;padding:0 10px;border-radius:12px;font-size:0.8rem;font-weight:700;height:32px;">
-                        ${getTableZoneName(order.table)} ${order.table}
+                        ${escapeHtml(getTableZoneName(order.table))} ${safeOrderTable}
                     </div>
                     <span class="request-badge badge-order">Précommande</span>
                 </div>
-                <span class="time-elapsed" data-created="${order.createdAt}">${getElapsedTimeMarkup(order.createdAt)}</span>
+                <span class="time-elapsed" data-created="${escapeHtml(order.createdAt || "")}">${getElapsedTimeMarkup(order.createdAt)}</span>
             </div>
             <div class="order-items-list">
                 ${itemsHtml}
                 ${order.note ? `<div class="order-comments"><strong>Note :</strong> ${escapeHtml(order.note)}</div>` : ""}
                 <div class="order-total-bar">
                     <span>Total</span>
-                    <span class="order-total-price">${order.totalPrice} MAD</span>
+                    <span class="order-total-price">${escapeHtml(order.totalPrice)} MAD</span>
                 </div>
             </div>
             ${loyaltySnippet}
             <div class="card-actions">
                 ${order.status === "pending"
-                ? `<button class="action-btn-mute mute-order-btn ${isOrderNotificationMuted(order.id) ? "is-muted" : ""}" data-id="${escapeHtml(order.id)}" aria-pressed="${isOrderNotificationMuted(order.id)}">${isOrderNotificationMuted(order.id) ? "🔔 Son désactivé" : "🔕 Muet sur cet appareil"}</button>
-                   <button class="action-btn-accept accept-order-btn" data-id="${escapeHtml(order.id)}">Valider & POS</button>`
+                ? `<button class="action-btn-mute mute-order-btn ${isOrderNotificationMuted(order.id) ? "is-muted" : ""}" data-id="${safeOrderId}" aria-pressed="${isOrderNotificationMuted(order.id)}">${isOrderNotificationMuted(order.id) ? "🔔 Son désactivé" : "🔕 Muet sur cet appareil"}</button>
+                   <button class="action-btn-accept accept-order-btn" data-id="${safeOrderId}">Valider & POS</button>`
                 : (isAcceptedByMe
                     ? `<div class="accepted-status-badge"><span class="mini-pulse"></span> Commande Validée</div>
-                           <button class="action-btn-complete complete-order-btn" data-id="${order.id}">Servi</button>`
+                           <button class="action-btn-complete complete-order-btn" data-id="${safeOrderId}">Servi</button>`
                     : `<div class="accepted-status-badge" style="color:var(--muted);">
                              <span>👨‍🍳 Commande Validée</span>
                            </div>`
@@ -1498,15 +1507,15 @@ function renderHistoryFeed() {
 
     sortedOrders.forEach(order => {
         let itemsHtml = "";
-        order.items.forEach(it => {
-            const catBadge = it.category ? ` <span style="font-size: 0.72rem; color: var(--gold); margin-left: 6px; font-weight: 500;">(${it.category})</span>` : "";
+        (order.items || []).forEach(it => {
+            const catBadge = it.category ? ` <span style="font-size: 0.72rem; color: var(--gold); margin-left: 6px; font-weight: 500;">(${escapeHtml(it.category)})</span>` : "";
             itemsHtml += `
                 <div class="order-item-row">
                     <div>
-                        <span class="item-qty-lbl">${it.qty}x</span>
-                        <span class="item-name-lbl">${it.name_lang}${catBadge}</span>
+                        <span class="item-qty-lbl">${escapeHtml(it.qty)}x</span>
+                        <span class="item-name-lbl">${escapeHtml(it.name_lang || it.name || "Article")}${catBadge}</span>
                     </div>
-                    <span class="item-price-lbl">${it.price} MAD</span>
+                    <span class="item-price-lbl">${escapeHtml(it.price)} MAD</span>
                 </div>
             `;
         });
@@ -1535,24 +1544,24 @@ function renderHistoryFeed() {
         card.style.background = "rgba(18, 26, 42, 0.4)";
 
         const waiterInfo = (order.assignedTo && globalWaiters) ? getWaiterName(order.assignedTo) : "";
-        const waiterMarkup = waiterInfo ? `<div style="font-size: 0.72rem; color: var(--muted); margin-top: 6px;">Prise en charge par : ${waiterInfo}</div>` : "";
+        const waiterMarkup = waiterInfo ? `<div style="font-size: 0.72rem; color: var(--muted); margin-top: 6px;">Prise en charge par : ${escapeHtml(waiterInfo)}</div>` : "";
 
         card.innerHTML = `
             <div class="card-top">
                 <div class="card-title-wrap">
                     <div class="table-circle" style="width:auto;padding:0 10px;border-radius:12px;font-size:0.8rem;font-weight:700;height:32px;">
-                        ${getTableZoneName(order.table)} ${order.table}
+                        ${escapeHtml(getTableZoneName(order.table))} ${escapeHtml(order.table)}
                     </div>
                     <span class="request-badge" style="${statusStyle}">${statusText}</span>
                 </div>
-                <span class="time-elapsed" data-created="${order.createdAt}">${getElapsedTimeMarkup(order.createdAt)}</span>
+                <span class="time-elapsed" data-created="${escapeHtml(order.createdAt || "")}">${getElapsedTimeMarkup(order.createdAt)}</span>
             </div>
             <div class="order-items-list">
                 ${itemsHtml}
                 ${order.note ? `<div class="order-comments"><strong>Note :</strong> ${escapeHtml(order.note)}</div>` : ""}
                 <div class="order-total-bar">
                     <span>Total</span>
-                    <span class="order-total-price">${order.totalPrice} MAD</span>
+                    <span class="order-total-price">${escapeHtml(order.totalPrice)} MAD</span>
                 </div>
             </div>
             ${waiterMarkup}
@@ -1600,15 +1609,17 @@ function initTabNavigation() {
 window.addEventListener("online", () => {
     console.log("🌐 Réseau rétabli.");
     setConnectionStatus("connecting");
-    // Ne relancer les flux que si les listes sont vides (évite de re-consommer le quota si Firebase a maintenu le cache)
-    if (!activeCallsList || activeCallsList.length === 0) {
+    // Toujours réabonner si les listeners avaient été coupés lors d'un passage hors-ligne
+    if (!unsubCalls || !unsubOrders) {
         reconnectHub();
+    } else if (typeof dbService !== "undefined" && typeof dbService.syncNow === "function") {
+        dbService.syncNow(true);
     }
 });
 
 window.addEventListener("offline", () => {
-    console.warn("📴 Réseau perdu → arrêt des listeners.");
-    stopRealtimeHub();
+    console.warn("📴 Réseau perdu.");
+    setConnectionStatus("offline");
 });
 
 let hiddenAt = null;
@@ -1745,18 +1756,21 @@ function initDirectLoyaltyModule() {
                     }
                 });
             } else {
-                dbService.getAllLoyaltyMembers((allMembers) => {
+                const searchFn = (typeof dbService.searchLoyaltyMembers === "function")
+                    ? (cb) => dbService.searchLoyaltyMembers(query, cb)
+                    : (cb) => dbService.getAllLoyaltyMembers(cb);
+                searchFn((candidates) => {
                     // Priorité absolue au numéro de téléphone (recherche par les 4+ derniers chiffres)
                     const queryDigits = query.replace(/\D/g, "");
                     let match = null;
                     if (queryDigits.length >= 4) {
-                        match = (allMembers || []).find(m => {
+                        match = (candidates || []).find(m => {
                             const pDigits = (m.phone || "").replace(/\D/g, "");
                             return pDigits.endsWith(queryDigits) || pDigits.includes(queryDigits);
                         });
                     }
                     if (!match) {
-                        match = (allMembers || []).find(m => m.firstName && m.firstName.toLowerCase().includes(query.toLowerCase()));
+                        match = (candidates || []).find(m => m.firstName && m.firstName.toLowerCase().includes(query.toLowerCase()));
                     }
                     if (match) {
                         dbService.getLoyaltyMember(match.phone, (fullMbr, lockInfo) => {
@@ -1841,7 +1855,7 @@ function initDirectLoyaltyModule() {
                         <span style="font-size:1.3rem;">🔒</span>
                         <div style="font-size:0.82rem; color:#ff7675; line-height:1.3;">
                             <strong>Délai anti-fraude actif (Moins de 2h) :</strong><br>
-                            Ce numéro a déjà été crédité${lockInfo.tableNumber ? ' (Table ' + lockInfo.tableNumber + ')' : ''}.<br>
+                            Ce numéro a déjà été crédité${lockInfo.tableNumber ? ' (Table ' + escapeHtml(lockInfo.tableNumber) + ')' : ''}.<br>
                             Nouveau crédit autorisé dans <strong>${remainMin} minute(s)</strong>.
                         </div>
                     </div>
@@ -1879,7 +1893,7 @@ function initDirectLoyaltyModule() {
                                     "success"
                                 );
                                 member.points = newTotal;
-                                renderMember(member, contentArea, suffix);
+                                renderMember(member, contentArea, suffix, lockInfo);
                             } else {
                                 window.showGreyCornerNotice("❌ Solde insuffisant", "Solde insuffisant pour offrir un jus (1 000 pts requis).", "error");
                                 btnRedeemJ.disabled = false;
@@ -1909,7 +1923,7 @@ function initDirectLoyaltyModule() {
                                     "success"
                                 );
                                 member.points = newTotal;
-                                renderMember(member, contentArea, suffix);
+                                renderMember(member, contentArea, suffix, lockInfo);
                             } else {
                                 window.showGreyCornerNotice("❌ Solde insuffisant", "Solde insuffisant pour offrir une boisson (500 pts requis).", "error");
                                 btnRedeemD.disabled = false;
@@ -1984,7 +1998,14 @@ function initDirectLoyaltyModule() {
                         if (resObj && resObj.member) {
                             member.totalEarned = resObj.member.totalEarned;
                         }
-                        renderMember(member, contentArea, suffix);
+                        const freshLockInfo = {
+                            isLocked: true,
+                            remainingMinutes: 120,
+                            tableNumber: tableNum || "",
+                            validatedBy: activeWaiterId,
+                            lastEarnAt: new Date().toISOString()
+                        };
+                        renderMember(member, contentArea, suffix, freshLockInfo);
                     } else {
                         const msg = (resObj && (resObj.error || resObj.message)) || added || "❌ Erreur lors de l'attribution des points.";
                         window.showGreyCornerNotice("⛔ CRÉDIT REFUSÉ", msg, "error");
@@ -2009,7 +2030,7 @@ function initDirectLoyaltyModule() {
                     </div>
                     <div>
                         <label style="font-size: 0.75rem; color: var(--muted); text-transform: uppercase;">Numéro de téléphone</label>
-                        <input type="tel" id="newPhone_${suffix}" class="waiter-search-input" style="width: 100%; margin-top: 4px;" value="${phoneVal}" placeholder="Ex: 0612345678" />
+                        <input type="tel" id="newPhone_${suffix}" class="waiter-search-input" style="width: 100%; margin-top: 4px;" value="${escapeHtml(phoneVal)}" placeholder="Ex: 0612345678" />
                     </div>
                 </div>
 
@@ -2070,7 +2091,7 @@ function initDirectLoyaltyModule() {
 }
 
 // ── GESTION DE LA MISE À JOUR RAPIDE (PWA, Android WebView & Navigateurs) ────
-const CURRENT_APP_VERSION = "4.3.0";
+const CURRENT_APP_VERSION = "5.9.0";
 
 async function performHardAppUpdate() {
     console.log("🔄 Lancement de la mise à jour forcée de l'application serveur...");
@@ -2099,7 +2120,7 @@ async function performHardAppUpdate() {
     }
 
     const targetUrl = new URL(window.location.href);
-    targetUrl.searchParams.set("v", "4.0");
+    targetUrl.searchParams.set("v", CURRENT_APP_VERSION);
     targetUrl.searchParams.set("t", Date.now().toString());
     window.location.replace(targetUrl.toString());
 }

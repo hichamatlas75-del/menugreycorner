@@ -42,9 +42,10 @@ function savePreOrdersCache(newOrders) {
     newOrders.forEach(newO => {
         if (!newO || !newO.id) return;
 
-        // Éviter de stocker les commandes des jours précédents dans le cache quotidien
+        // Conserver toujours les commandes actives (pending/accepted), même passées avant minuit
+        const isActiveStatus = newO.status === "pending" || newO.status === "accepted";
         const orderDateStr = newO.createdAt ? parseSafeDate(newO.createdAt).toDateString() : todayStr;
-        if (orderDateStr !== todayStr) return;
+        if (!isActiveStatus && orderDateStr !== todayStr) return;
 
         const existingIdx = currentCache.findIndex(o => o.id === newO.id);
         if (existingIdx > -1) {
@@ -72,23 +73,25 @@ function savePreOrdersCache(newOrders) {
 }
 
 function loadPreOrdersCache() {
+    const todayStr = new Date().toDateString();
     try {
         const cached = localStorage.getItem("grey_preorders_cache");
         if (cached) {
             const parsed = JSON.parse(cached);
-            if (parsed.date === new Date().toDateString()) {
-                const uniqueOrders = [];
-                const seenIds = new Set();
-                (parsed.orders || []).forEach(o => {
-                    if (o && o.id && !seenIds.has(o.id)) {
-                        seenIds.add(o.id);
-                        uniqueOrders.push(o);
-                    }
-                });
-                return uniqueOrders;
-            } else {
+            const isToday = parsed.date === todayStr;
+            const uniqueOrders = [];
+            const seenIds = new Set();
+            (parsed.orders || []).forEach(o => {
+                if (!o || !o.id || seenIds.has(o.id)) return;
+                const isActiveStatus = o.status === "pending" || o.status === "accepted";
+                if (!isToday && !isActiveStatus) return;
+                seenIds.add(o.id);
+                uniqueOrders.push(o);
+            });
+            if (!isToday && uniqueOrders.length === 0) {
                 localStorage.removeItem("grey_preorders_cache");
             }
+            return uniqueOrders;
         }
     } catch (e) {
         console.error("Error reading preorders cache:", e);
@@ -100,6 +103,7 @@ let activePreOrdersList = loadPreOrdersCache();
 
 let alertTablesSet = new Set();
 let cachedLoyaltyAlerts = [];
+let cachedAdminLoyaltyMembers = [];
 
 // ❄️ SYSTEM STATE
 let systemFrozen = false;
@@ -213,11 +217,9 @@ function initAdminStreams() {
     });
 
     dbService.onCallsChange((calls) => {
-
-        if (systemFrozen) return;
-
         const todayStr = new Date().toDateString();
         const todayCalls = calls.filter(c => {
+            if (c.status === "pending" || c.status === "accepted") return true;
             const dateStr = c.createdAt ? parseSafeDate(c.createdAt).toDateString() : todayStr;
             return dateStr === todayStr;
         });
@@ -231,9 +233,6 @@ function initAdminStreams() {
     });
 
     dbService.onPreOrdersChange((orders) => {
-
-        if (systemFrozen) return;
-
         savePreOrdersCache(orders);
         activePreOrdersList = loadPreOrdersCache();
 
@@ -484,10 +483,10 @@ function mergeAndRenderActivityFeed() {
 
         row.innerHTML = `
             <div class="flr-content">
-                <span class="flr-text">${text}</span>
-                <span class="flr-time">${time}</span>
+                <span class="flr-text">${escapeHtml(text)}</span>
+                <span class="flr-time">${escapeHtml(time)}</span>
             </div>
-            <span class="flr-badge">${badge}</span>
+            <span class="flr-badge">${escapeHtml(badge)}</span>
         `;
 
         feed.appendChild(row);
@@ -579,14 +578,14 @@ function renderAdminHistoryFeed() {
         sortedOrders.forEach(order => {
             let itemsHtml = "";
             (order.items || []).forEach(it => {
-                const catBadge = it.category ? ` <span style="font-size: 0.72rem; color: var(--gold); margin-left: 6px; font-weight: 500;">(${it.category})</span>` : "";
+                const catBadge = it.category ? ` <span style="font-size: 0.72rem; color: var(--gold); margin-left: 6px; font-weight: 500;">(${escapeHtml(it.category)})</span>` : "";
                 itemsHtml += `
                     <div class="admin-history-row">
                         <div>
-                            <span style="color: var(--gold); font-weight: 600; margin-right: 6px;">${it.qty || 1}x</span>
-                            <span style="color: #FFFFFF;">${it.name_lang || it.name || "Article"}${catBadge}</span>
+                            <span style="color: var(--gold); font-weight: 600; margin-right: 6px;">${escapeHtml(it.qty || 1)}x</span>
+                            <span style="color: #FFFFFF;">${escapeHtml(it.name_lang || it.name || "Article")}${catBadge}</span>
                         </div>
-                        <span style="color: var(--muted); font-size: 0.78rem;">${it.price || 0} MAD</span>
+                        <span style="color: var(--muted); font-size: 0.78rem;">${escapeHtml(it.price || 0)} MAD</span>
                     </div>
                 `;
             });
@@ -613,17 +612,21 @@ function renderAdminHistoryFeed() {
             const ptsToAdd = Math.max(1, Math.round(order.totalPrice || 0));
 
             let loyaltyHtml = "";
+            const safeOrderId = escapeHtml(order.id);
+            const safeLoyaltyPhone = escapeHtml(order.loyaltyPhone || "");
+            const safeLoyaltyName = escapeHtml(order.loyaltyName || "Client");
+            const safeOrderTable = escapeHtml(order.table);
             if (order.loyaltyPhone) {
                 loyaltyHtml = `
                     <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(201,169,110,0.08); border:1px solid rgba(201,169,110,0.25); border-radius:6px; padding:6px 10px; margin-top:8px;">
                         <div style="font-size:0.78rem;">
-                            <span style="color:var(--gold); font-weight:700;">👑 ${order.loyaltyName || "Client"}</span>
-                            <span style="color:var(--muted); margin-left:4px;">(${order.loyaltyPhone})</span>
+                            <span style="color:var(--gold); font-weight:700;">👑 ${safeLoyaltyName}</span>
+                            <span style="color:var(--muted); margin-left:4px;">(${safeLoyaltyPhone})</span>
                         </div>
-                        <div id="adminOrderLoyaltyBadge_${order.id}">
+                        <div id="adminOrderLoyaltyBadge_${safeOrderId}">
                             ${order.loyaltyCredited 
                                 ? `<span style="color:#2ecc71; font-weight:700; font-size:0.8rem;">✓ Points validés (+${ptsToAdd} pts)</span>`
-                                : `<button type="button" class="admin-btn-credit-order" data-order-id="${order.id}" data-phone="${order.loyaltyPhone}" data-amount="${order.totalPrice}" style="background:#27ae60; color:#fff; border:none; border-radius:6px; padding:5px 10px; font-size:0.75rem; font-weight:700; cursor:pointer;">✅ Valider Points (+${ptsToAdd} pts)</button>`
+                                : `<button type="button" class="admin-btn-credit-order" data-order-id="${safeOrderId}" data-phone="${safeLoyaltyPhone}" data-amount="${escapeHtml(order.totalPrice)}" style="background:#27ae60; color:#fff; border:none; border-radius:6px; padding:5px 10px; font-size:0.75rem; font-weight:700; cursor:pointer;">✅ Valider Points (+${ptsToAdd} pts)</button>`
                             }
                         </div>
                     </div>
@@ -632,10 +635,10 @@ function renderAdminHistoryFeed() {
                 loyaltyHtml = `
                     <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(255,255,255,0.02); border:1px dashed rgba(255,255,255,0.1); border-radius:6px; padding:6px 10px; margin-top:8px;">
                         <span style="font-size:0.75rem; color:var(--muted);">Fidélité non renseignée</span>
-                        <div id="adminOrderLoyaltyBadge_${order.id}">
+                        <div id="adminOrderLoyaltyBadge_${safeOrderId}">
                             ${order.loyaltyCredited
                                 ? `<span style="color:#2ecc71; font-weight:700; font-size:0.8rem;">✓ Points validés (+${ptsToAdd} pts)</span>`
-                                : `<button type="button" class="admin-btn-assign-order" data-order-id="${order.id}" data-amount="${order.totalPrice}" data-table="${order.table}" style="background:rgba(201,169,110,0.15); border:1px solid var(--gold); color:var(--gold); border-radius:6px; padding:5px 10px; font-size:0.75rem; font-weight:700; cursor:pointer;">➕ Valider points (+${ptsToAdd} pts)</button>`
+                                : `<button type="button" class="admin-btn-assign-order" data-order-id="${safeOrderId}" data-amount="${escapeHtml(order.totalPrice)}" data-table="${safeOrderTable}" style="background:rgba(201,169,110,0.15); border:1px solid var(--gold); color:var(--gold); border-radius:6px; padding:5px 10px; font-size:0.75rem; font-weight:700; cursor:pointer;">➕ Valider points (+${ptsToAdd} pts)</button>`
                             }
                         </div>
                     </div>
@@ -648,8 +651,8 @@ function renderAdminHistoryFeed() {
             row.innerHTML = `
                 <div class="admin-history-item-top">
                     <div>
-                        <span class="admin-history-item-table">${getTableZoneName(order.table)} ${order.table}</span>
-                        <span style="font-size: 0.72rem; color: var(--muted); margin-left: 8px;">${timeStr}</span>
+                        <span class="admin-history-item-table">${escapeHtml(getTableZoneName(order.table))} ${safeOrderTable}</span>
+                        <span style="font-size: 0.72rem; color: var(--muted); margin-left: 8px;">${escapeHtml(timeStr)}</span>
                     </div>
                     <span class="admin-history-item-status" style="${statusStyle}">${statusText}</span>
                 </div>
@@ -658,7 +661,7 @@ function renderAdminHistoryFeed() {
                     ${order.note ? `<div style="font-size: 0.78rem; color: var(--muted); margin-top: 6px; font-style: italic; border-top: 1px solid rgba(255, 255, 255, 0.03); padding-top: 4px;">Note: ${escapeHtml(order.note)}</div>` : ""}
                     <div style="display: flex; justify-content: space-between; border-top: 1px solid rgba(255, 255, 255, 0.03); padding-top: 6px; margin-top: 4px; font-weight: 600; font-size: 0.8rem;">
                         <span style="color: var(--muted);">Total</span>
-                        <span style="color: var(--gold);">${order.totalPrice} MAD</span>
+                        <span style="color: var(--gold);">${escapeHtml(order.totalPrice)} MAD</span>
                     </div>
                     ${loyaltyHtml}
                 </div>
@@ -991,24 +994,24 @@ function initAdminLoyaltyDashboard() {
 
                 card.innerHTML = `
                     <div class="alert-tx-header">
-                        <div class="alert-tx-pts">+${tx.pointsDelta} PTS</div>
-                        <div class="alert-tx-table">${tableStr}</div>
-                        <div class="alert-tx-date">${dateStr}</div>
+                        <div class="alert-tx-pts">+${escapeHtml(tx.pointsDelta)} PTS</div>
+                        <div class="alert-tx-table">${escapeHtml(tableStr)}</div>
+                        <div class="alert-tx-date">${escapeHtml(dateStr)}</div>
                     </div>
                     <div class="alert-tx-details">
-                        <span>👤 <strong>${memberName}</strong> (<code style="color:var(--gold);">${tx.phone}</code>)</span>
-                        <span>🤵 Saisi par : <strong style="color:#e2c97e;">${tx.validatedBy || "Serveur"}</strong></span>
-                        <span>💵 Montant addition : <strong>${tx.amountDH} DH</strong></span>
+                        <span>👤 <strong>${escapeHtml(memberName)}</strong> (<code style="color:var(--gold);">${escapeHtml(tx.phone)}</code>)</span>
+                        <span>🤵 Saisi par : <strong style="color:#e2c97e;">${escapeHtml(tx.validatedBy || "Serveur")}</strong></span>
+                        <span>💵 Montant addition : <strong>${escapeHtml(tx.amountDH)} DH</strong></span>
                         ${isPending ? '<span style="color:#f39c12; font-weight:700;">⏳ Points EN ATTENTE de validation admin pour crédit effectif</span>' : '<span style="color:#2ecc71; font-weight:700;">✓ Points validés</span>'}
                     </div>
                     <div class="alert-tx-actions" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
-                        <button type="button" class="btn-alert-verify" data-id="${tx.id}" style="background:#27ae60; color:#fff; font-weight:800; border:none; padding:8px 14px; border-radius:8px; cursor:pointer;">
-                            ✅ Valider & Créditer (+${tx.pointsDelta} pts)
+                        <button type="button" class="btn-alert-verify" data-id="${escapeHtml(tx.id)}" style="background:#27ae60; color:#fff; font-weight:800; border:none; padding:8px 14px; border-radius:8px; cursor:pointer;">
+                            ✅ Valider & Créditer (+${escapeHtml(tx.pointsDelta)} pts)
                         </button>
-                        <button type="button" class="btn-alert-reject" data-id="${tx.id}" style="background:#c0392b; color:#fff; font-weight:700; border:none; padding:8px 14px; border-radius:8px; cursor:pointer;">
+                        <button type="button" class="btn-alert-reject" data-id="${escapeHtml(tx.id)}" style="background:#c0392b; color:#fff; font-weight:700; border:none; padding:8px 14px; border-radius:8px; cursor:pointer;">
                             ❌ Rejeter
                         </button>
-                        <button type="button" class="btn-alert-rectify" data-phone="${tx.phone}" data-pts="${tx.pointsDelta}" data-name="${memberName}" data-table="${tx.tableNumber || ''}" data-id="${tx.id}" style="background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.2); color:#fff; padding:8px 14px; border-radius:8px; cursor:pointer;">
+                        <button type="button" class="btn-alert-rectify" data-phone="${escapeHtml(tx.phone)}" data-pts="${escapeHtml(tx.pointsDelta)}" data-name="${escapeHtml(memberName)}" data-table="${escapeHtml(tx.tableNumber || '')}" data-id="${escapeHtml(tx.id)}" style="background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.2); color:#fff; padding:8px 14px; border-radius:8px; cursor:pointer;">
                             ✏️ Rectifier
                         </button>
                     </div>
@@ -1066,14 +1069,14 @@ function initAdminLoyaltyDashboard() {
                         const rectifyStr = prompt(
                             `⚠️ RECTIFICATION DE L'ADDITION (${tx.validatedBy} - ${tableStr}) :\n\n` +
                             `Demande initiale du serveur : +${currentPts} points (${tx.amountDH || currentPts} DH) pour ${memberName} (${tx.phone}).\n\n` +
-                            `Entrez le MONTANT RÉEL de l'addition en DH (= points exacts à créditer au client) :\n` +
+                            `Entrez le MONTANT RÉEL de l'addition en DH (le multiplicateur VIP du client sera appliqué automatiquement) :\n` +
                             `(Exemple : si l'addition réelle était de 50 DH au lieu de 500 DH, entrez 50) :`,
-                            String(currentPts)
+                            String(tx.amountDH || currentPts)
                         );
                         if (rectifyStr === null) return;
-                        const newPts = parseInt(rectifyStr, 10);
+                        const newPts = parseFloat(rectifyStr);
                         if (isNaN(newPts) || newPts < 0) {
-                            window.showGreyCornerNotice("Montant invalide", "Veuillez saisir un montant d'addition valide en DH (nombre entier >= 0).", "warning");
+                            window.showGreyCornerNotice("Montant invalide", "Veuillez saisir un montant d'addition valide en DH (>= 0).", "warning");
                             return;
                         }
 
@@ -1083,7 +1086,7 @@ function initAdminLoyaltyDashboard() {
                             if (ok) {
                                 window.showGreyCornerNotice(
                                     "✅ RECTIFICATION EFFECTUÉE",
-                                    `L'addition a été rectifiée à ${newPts} DH.\n+${newPts} points ont été validés et crédités au client ${memberName} (${tx.phone}) !`,
+                                    msg || `L'addition a été rectifiée à ${newPts} DH pour ${memberName} (${tx.phone}) !`,
                                     "success"
                                 );
                                 if (dbService.syncMembersNow) dbService.syncMembersNow();
@@ -1102,9 +1105,11 @@ function initAdminLoyaltyDashboard() {
         }
     }
 
-    // Charger les alertes immédiatement et écoute temps réel continue
+    // Charger les alertes immédiatement et rafraîchir toutes les 10s uniquement quand l'onglet est visible
     loadLoyaltyAlerts();
-    setInterval(loadLoyaltyAlerts, 3000);
+    setInterval(() => {
+        if (!document.hidden) loadLoyaltyAlerts();
+    }, 10000);
 
     // 3. Écoute temps réel des membres
     dbService.onAllLoyaltyMembersChange((members) => {
@@ -1355,15 +1360,15 @@ function initAdminLoyaltyDashboard() {
                                 <div class="tx-item-card" ${isAlert ? 'style="border:1px solid #e74c3c; background:rgba(231,76,60,0.1);"' : ""}>
                                     <div>
                                         <div style="font-weight:700; color:#ffffff;">
-                                            ${tx.note || tx.type}
+                                            ${escapeHtml(tx.note || tx.type)}
                                             ${isAlert ? '<span style="color:#ff7675; font-size:0.75rem; margin-left:6px; font-weight:700;">⚠️ ALERTE >100 PTS</span>' : ''}
                                         </div>
                                         <div style="font-size:0.75rem; color:var(--muted);">
-                                            ${d} • Validé par : <strong>${tx.validatedBy || "Système"}</strong> ${tx.tableNumber ? `• Table ${tx.tableNumber}` : ""}
+                                            ${escapeHtml(d)} • Validé par : <strong>${escapeHtml(tx.validatedBy || "Système")}</strong> ${tx.tableNumber ? `• Table ${escapeHtml(tx.tableNumber)}` : ""}
                                         </div>
                                     </div>
                                     <div class="${isPos ? "tx-delta-pos" : "tx-delta-neg"}">
-                                        ${isPos ? "+" : ""}${tx.pointsDelta} pts
+                                        ${isPos ? "+" : ""}${escapeHtml(tx.pointsDelta)} pts
                                     </div>
                                 </div>
                             `;

@@ -62,6 +62,12 @@
         headers["X-Admin-Key"] = adminKey;
       }
     }
+    if (typeof localStorage !== "undefined") {
+      const waiterKey = localStorage.getItem("gc_waiter_key");
+      if (waiterKey) {
+        headers["X-Waiter-Key"] = waiterKey;
+      }
+    }
     const options = {
       method,
       headers
@@ -232,8 +238,6 @@
     if (num >= 201 && num <= 219) return `Loge (Table ${num})`;
     if (num >= 301 && num <= 323) return `Terrasse (Table ${num})`;
     return `Table ${num}`;
-  }
-  function sendFcmToWaiters() {
   }
   var _cachedCalls = getLocalCollection("calls", []);
   var _cachedOrders = getLocalCollection("pre_orders", []);
@@ -943,6 +947,22 @@
         }
       }).catch(() => {
         if (callback) callback(_cachedMembers || []);
+      });
+    },
+    searchLoyaltyMembers(query, callback) {
+      const q = String(query || "").trim();
+      if (q.length < 3) {
+        if (callback) callback([]);
+        return;
+      }
+      apiFetch(`/loyalty/members?q=${encodeURIComponent(q)}`, "GET").then((res) => {
+        if (res && res.success && Array.isArray(res.members)) {
+          if (callback) callback(res.members);
+        } else if (callback) {
+          callback([]);
+        }
+      }).catch(() => {
+        if (callback) callback([]);
       });
     },
     onAllLoyaltyMembersChange(callback) {

@@ -90,6 +90,12 @@
                 headers["X-Admin-Key"] = adminKey;
             }
         }
+        if (typeof localStorage !== "undefined") {
+            const waiterKey = localStorage.getItem("gc_waiter_key");
+            if (waiterKey) {
+                headers["X-Waiter-Key"] = waiterKey;
+            }
+        }
         const options = { method, headers };
 
         if (body && (method === "POST" || method === "PATCH" || method === "PUT")) {
@@ -917,6 +923,23 @@ function getVipTier(points) {
             });
         },
 
+        searchLoyaltyMembers(query, callback) {
+            const q = String(query || "").trim();
+            if (q.length < 3) {
+                if (callback) callback([]);
+                return;
+            }
+            apiFetch(`/loyalty/members?q=${encodeURIComponent(q)}`, "GET").then(res => {
+                if (res && res.success && Array.isArray(res.members)) {
+                    if (callback) callback(res.members);
+                } else if (callback) {
+                    callback([]);
+                }
+            }).catch(() => {
+                if (callback) callback([]);
+            });
+        },
+
         onAllLoyaltyMembersChange(callback) {
             if (callback) {
                 _allMembersListeners.add(callback);
@@ -1073,14 +1096,22 @@ function getVipTier(points) {
             box-sizing: border-box;
         `;
 
-        const formattedMsg = String(message || "")
+        const escapeNoticeHtml = (str) => String(str || "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#039;");
+
+        const safeTitle = escapeNoticeHtml(title);
+        const formattedMsg = escapeNoticeHtml(message)
             .replace(/\n\n/g, '<br><br>')
             .replace(/\n/g, '<br>');
 
         card.innerHTML = `
             <div style="font-size: 2.8rem; line-height: 1; margin-bottom: 12px;">${icon}</div>
             <div style="font-size: 1.15rem; font-weight: 800; color: ${accentColor}; margin-bottom: 14px; line-height: 1.35; letter-spacing: -0.2px;">
-                ${title}
+                ${safeTitle}
             </div>
             <div style="font-size: 0.92rem; color: #cbd5e1; line-height: 1.55; margin-bottom: 22px; text-align: left; background: rgba(255,255,255,0.04); padding: 14px 16px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.08); word-break: break-word;">
                 ${formattedMsg}

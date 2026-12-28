@@ -9,13 +9,41 @@
  * aux smartphones des serveurs même si l'application est totalement FERMÉE.
  */
 
-const CORS_HEADERS = {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization"
-};
+function getCorsHeaders(request) {
+    const origin = (request && request.headers && request.headers.get("Origin")) || "";
+    let allowOrigin = "https://menugreycorner.pages.dev";
+    if (origin) {
+        try {
+            const parsed = new URL(origin);
+            const host = parsed.hostname.toLowerCase();
+            if (host.endsWith(".pages.dev") || host.includes("greycorner") || host === "localhost" || host === "127.0.0.1") {
+                allowOrigin = origin;
+            }
+        } catch (e) {
+            if (origin === "null") allowOrigin = "null";
+        }
+    }
+    return {
+        "Access-Control-Allow-Origin": allowOrigin,
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Vary": "Origin"
+    };
+}
 
 // Secret uniquement via la variable d'environnement FCM_DISPATCH_SECRET (jamais dans le code).
+
+function timingSafeEqual(a, b) {
+    const s1 = String(a || "");
+    const s2 = String(b || "");
+    if (!s1 || !s2) return false;
+    const len = Math.max(s1.length, s2.length);
+    let diff = s1.length ^ s2.length;
+    for (let i = 0; i < len; i++) {
+        diff |= (s1.charCodeAt(i) || 0) ^ (s2.charCodeAt(i) || 0);
+    }
+    return diff === 0;
+}
 
 function getDispatchSecret(env) {
     return String((env && (env.FCM_DISPATCH_SECRET || env.FCM_SECRET)) || "").trim();
@@ -24,7 +52,7 @@ function getDispatchSecret(env) {
 function isAuthorizedDispatcher(request, env) {
     const supplied = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
     const expected = getDispatchSecret(env);
-    return Boolean(supplied && expected && supplied === expected);
+    return timingSafeEqual(supplied, expected);
 }
 
 // Helper : Convertit une clé PEM RSA en ArrayBuffer pour Web Crypto
@@ -80,9 +108,21 @@ function resolveServiceAccount(env) {
     return null;
 }
 
-// Génère un jeton Google OAuth2 Bearer via l'API Web Crypto (RS256)
+// Cache en mémoire (isolate) du jeton Google OAuth2 (~50 min) pour éviter de signer un JWT à chaque push
+let _cachedOAuthToken = null; // { clientEmail, token, expiresAt }
+
+// Génère ou réutilise un jeton Google OAuth2 Bearer via l'API Web Crypto (RS256)
 async function getGoogleOAuth2Token(serviceAccount) {
-    const now = Math.floor(Date.now() / 1000);
+    const nowMs = Date.now();
+    if (
+        _cachedOAuthToken
+        && _cachedOAuthToken.clientEmail === serviceAccount.client_email
+        && nowMs < _cachedOAuthToken.expiresAt
+    ) {
+        return _cachedOAuthToken.token;
+    }
+
+    const now = Math.floor(nowMs / 1000);
     const header = { alg: "RS256", typ: "JWT" };
     const claimSet = {
         iss: serviceAccount.client_email,
@@ -128,6 +168,12 @@ async function getGoogleOAuth2Token(serviceAccount) {
     }
 
     const tokenData = await tokenRes.json();
+    const expiresInSec = Number(tokenData.expires_in) || 3600;
+    _cachedOAuthToken = {
+        clientEmail: serviceAccount.client_email,
+        token: tokenData.access_token,
+        expiresAt: nowMs + Math.max(60, expiresInSec - 300) * 1000
+    };
     return tokenData.access_token;
 }
 
@@ -201,14 +247,15 @@ async function deactivateInvalidTokens(accessToken, failedDocs) {
 
 // Cœur du traitement de la requête FCM
 async function handleFcmRequest(request, env) {
+    const corsHeaders = getCorsHeaders(request);
     if (request.method === "OPTIONS") {
-        return new Response(null, { status: 204, headers: CORS_HEADERS });
+        return new Response(null, { status: 204, headers: corsHeaders });
     }
 
     if (!isAuthorizedDispatcher(request, env)) {
         return new Response(JSON.stringify({ error: "Non autorisé." }), {
             status: 401,
-            headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
+            headers: { ...corsHeaders, "Content-Type": "application/json" }
         });
     }
 
@@ -225,7 +272,7 @@ async function handleFcmRequest(request, env) {
                 message: "Identifiants Firebase non configurés dans Cloudflare (FIREBASE_PRIVATE_KEY ou FIREBASE_SERVICE_ACCOUNT manquant)."
             }), {
                 status: 200,
-                headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
+                headers: { ...corsHeaders, "Content-Type": "application/json" }
             });
         }
 
@@ -390,13 +437,13 @@ async function handleFcmRequest(request, env) {
             cleanedTokens: invalidTokenDocs.length
         }), {
             status: 200,
-            headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
+            headers: { ...corsHeaders, "Content-Type": "application/json" }
         });
     } catch (err) {
         console.error("❌ Erreur traitement FCM:", err);
         return new Response(JSON.stringify({ error: err.message || String(err) }), {
             status: 500,
-            headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
+            headers: { ...corsHeaders, "Content-Type": "application/json" }
         });
     }
 }
@@ -406,8 +453,8 @@ export async function onRequestPost(context) {
     return handleFcmRequest(context.request, context.env);
 }
 
-export async function onRequestOptions() {
-    return new Response(null, { status: 204, headers: CORS_HEADERS });
+export async function onRequestOptions(context) {
+    return new Response(null, { status: 204, headers: getCorsHeaders(context && context.request) });
 }
 
 // ── EXPORT POUR CLOUDFLARE WORKER AUTONOME (greycorner-fcm) ──────────────────
