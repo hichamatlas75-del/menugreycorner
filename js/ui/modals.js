@@ -552,6 +552,10 @@ export function setPendingActionAfterTableSelect(action) {
 }
 
 export function parseTableFromUrl() {
+  // Un QR code personnalisé est identifié uniquement par un paramètre de table valide.
+  // Cette identification ne donne jamais l'autorisation GPS de commander.
+  window.GC_qrTableDetected = false;
+
   // Purger impérativement toute table persistée dans le localStorage du portable
   try { localStorage.removeItem("grey_corner_table"); } catch(e) {}
 
@@ -569,6 +573,7 @@ export function parseTableFromUrl() {
       (canonicalTable >= 301 && canonicalTable <= 323)
     );
     clientTable = isValidTable ? String(canonicalTable) : null;
+    window.GC_qrTableDetected = Boolean(clientTable);
     try {
       if (clientTable) {
         sessionStorage.setItem("gc_session_table", clientTable);
@@ -671,6 +676,11 @@ export function setTable(num) {
 
 export function showTableSelectorModal() {
   playTapSound();
+
+  // Les nouveaux QR codes ont déjà fixé la table : pas de resélection manuelle.
+  // La géolocalisation reste gérée séparément par GPSService.
+  if (window.GC_qrTableDetected && clientTable) return;
+
   const modal = document.getElementById("tableModalOverlay");
   const grid = document.getElementById("tableGridSelect");
 
@@ -1046,15 +1056,14 @@ export function GC_requestGpsAgain() {
  */
 export function GC_chooseTableFallback() {
   playTapSound();
+
+  // Un nouveau QR code fournit déjà le numéro : aucune saisie manuelle nécessaire.
+  if (window.GC_qrTableDetected && clientTable) return;
+
   GC_hideGpsBlocked();
 
-  // Marquer la saisie manuelle de table
+  // Autoriser uniquement la sélection du numéro, jamais le contournement du GPS.
   window.GC_manualTableEntry = true;
-
-  // Débloquer immédiatement les contrôles interactifs
-  if (typeof window.GPSService !== 'undefined' && typeof window.GPSService.toggleInteractiveControls === 'function') {
-    window.GPSService.toggleInteractiveControls(true);
-  }
 
   // Ouvrir le sélecteur / pavé de table
   if (typeof openTableModal === 'function') {
