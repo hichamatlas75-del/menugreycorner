@@ -7,6 +7,7 @@ import { showToast } from './cart.js';
 import { dbService } from '../config/firebase.js';
 import { showTableSelectorModal, setPendingActionAfterTableSelect } from '../ui/modals.js';
 import { playServiceCallSound } from './sound.js';
+import { GPSService } from './gps.js';
 
 export let memoryNotifications = [];
 const cooldowns = {};
@@ -28,6 +29,21 @@ export function setCallCooldown(type) {
 }
 
 export function triggerQuickServiceCall(clientTable, type) {
+  if (!GPSService || !GPSService.isInside) {
+    const gpsMsgs = {
+      fr: "Localisation GPS requise sur place pour appeler un serveur.",
+      en: "On-site GPS location is required to call a waiter.",
+      de: "GPS-Standort vor Ort erforderlich, um einen Kellner zu rufen.",
+      es: "Se requiere ubicación GPS en el local para llamar a un camarero.",
+      ar: "تحديد الموقع GPS داخل المقهى مطلوب لاستدعاء النادل."
+    };
+    showToast(gpsMsgs[currentLang] || gpsMsgs.fr);
+    if (GPSService && typeof GPSService.enforceOnSiteAccess === "function") {
+      GPSService.enforceOnSiteAccess();
+    }
+    return;
+  }
+
   if (!clientTable) {
     const tableMsgs = {
       fr: "Veuillez choisir votre numéro de table.",

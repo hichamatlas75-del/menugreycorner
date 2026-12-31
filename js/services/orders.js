@@ -8,6 +8,7 @@ import { db, dbService } from '../config/firebase.js';
 import { showTableSelectorModal, setPendingActionAfterTableSelect } from '../ui/modals.js';
 import { subscribeToActiveWaiterEvents, listenToClientOrder } from './notifications.js';
 import { playOrderSuccessSound } from './sound.js';
+import { GPSService } from './gps.js';
 
 export const WHATSAPP_NUMBER = '212666265160';
 
@@ -80,6 +81,22 @@ export function submitOrderOrWhatsApp(clientTable, onComplete) {
 
 export function submitPreOrder(clientTable, onComplete) {
   if (!clientCart || clientCart.length === 0) return;
+
+  if (!GPSService || !GPSService.isInside) {
+    const gpsMsgs = {
+      fr: "Localisation GPS requise sur place pour envoyer une commande.",
+      en: "On-site GPS location is required to send an order.",
+      de: "GPS-Standort vor Ort erforderlich, um eine Bestellung zu senden.",
+      es: "Se requiere ubicación GPS en el local para enviar un pedido.",
+      ar: "تحديد الموقع GPS داخل المقهى مطلوب لإرسال الطلب."
+    };
+    showToast(gpsMsgs[currentLang] || gpsMsgs.fr);
+    if (GPSService && typeof GPSService.enforceOnSiteAccess === "function") {
+      GPSService.enforceOnSiteAccess();
+    }
+    if (onComplete) onComplete();
+    return;
+  }
 
   const btn = document.getElementById("cdSubmitBtn");
   const spinner = document.getElementById("cdSubmitSpinner");

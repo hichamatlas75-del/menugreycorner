@@ -66,6 +66,7 @@ export const GPSService = {
 
   init() {
     console.log("🛰️ Initializing GPSService...");
+    this.toggleInteractiveControls(false, { showActionBar: false });
     this.checkLocation(true);
     this.timer = setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -233,7 +234,18 @@ export const GPSService = {
     }
   },
 
-  toggleInteractiveControls(enable) {
+  enforceOnSiteAccess() {
+    if (this.isInside) return true;
+    this.toggleInteractiveControls(false, { showActionBar: false });
+    if (this.lastState === 'outside' && typeof window.GC_showPreorderModal === "function") {
+      window.GC_showPreorderModal();
+    } else if (typeof window.GC_showGpsBlocked === "function") {
+      window.GC_showGpsBlocked();
+    }
+    return false;
+  },
+
+  toggleInteractiveControls(enable, { showActionBar = true } = {}) {
     const cabCall = document.getElementById("cabCallWaiter");
     const cabWater = document.getElementById("cabRequestWater");
     const cabBill = document.getElementById("cabRequestBill");
@@ -243,8 +255,12 @@ export const GPSService = {
       if (!btn) return;
       if (enable) {
         btn.classList.remove("disabled-gps");
+        btn.disabled = false;
+        btn.removeAttribute("disabled");
       } else {
         btn.classList.add("disabled-gps");
+        btn.disabled = true;
+        btn.setAttribute("disabled", "disabled");
       }
     });
 
@@ -255,12 +271,16 @@ export const GPSService = {
         cdSubmit.removeAttribute("disabled");
       } else {
         cdSubmit.classList.add("disabled-gps");
+        cdSubmit.disabled = true;
+        cdSubmit.setAttribute("disabled", "disabled");
       }
     }
 
-    const actionBar = document.getElementById("clientActionBar");
-    if (actionBar) {
-      actionBar.style.display = "block";
+    if (showActionBar) {
+      const actionBar = document.getElementById("clientActionBar");
+      if (actionBar) {
+        actionBar.style.display = "block";
+      }
     }
   }
 };

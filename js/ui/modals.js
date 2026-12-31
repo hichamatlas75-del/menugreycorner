@@ -551,6 +551,22 @@ export function setPendingActionAfterTableSelect(action) {
   pendingActionAfterTableSelect = action;
 }
 
+function normalizeAndValidateTable(raw) {
+  if (raw === null || raw === undefined) return null;
+  const str = String(raw).trim();
+  if (!str) return null;
+  const rawTable = Number(str);
+  const canonicalTable = Number.isInteger(rawTable) && rawTable > 0 && rawTable <= 57
+    ? (rawTable <= 15 ? 100 + rawTable : rawTable <= 34 ? 185 + rawTable : 266 + rawTable)
+    : rawTable;
+  const isValidTable = Number.isInteger(canonicalTable) && (
+    (canonicalTable >= 101 && canonicalTable <= 115) ||
+    (canonicalTable >= 201 && canonicalTable <= 219) ||
+    (canonicalTable >= 301 && canonicalTable <= 323)
+  );
+  return isValidTable ? String(canonicalTable) : null;
+}
+
 export function parseTableFromUrl() {
   // Un QR code personnalisé est identifié uniquement par un paramètre de table valide.
   // Cette identification ne donne jamais l'autorisation GPS de commander.
@@ -563,41 +579,39 @@ export function parseTableFromUrl() {
   const table = params.get("table") || params.get("t");
 
   if (table) {
-    const rawTable = Number(table);
-    const canonicalTable = Number.isInteger(rawTable) && rawTable > 0 && rawTable <= 57
-      ? (rawTable <= 15 ? 100 + rawTable : rawTable <= 34 ? 185 + rawTable : 266 + rawTable)
-      : rawTable;
-    const isValidTable = Number.isInteger(canonicalTable) && (
-      (canonicalTable >= 101 && canonicalTable <= 115) ||
-      (canonicalTable >= 201 && canonicalTable <= 219) ||
-      (canonicalTable >= 301 && canonicalTable <= 323)
-    );
-    clientTable = isValidTable ? String(canonicalTable) : null;
+    clientTable = normalizeAndValidateTable(table);
     window.GC_qrTableDetected = Boolean(clientTable);
     try {
       if (clientTable) {
         sessionStorage.setItem("gc_session_table", clientTable);
         sessionStorage.setItem("gc_session_table_time", String(Date.now()));
+        sessionStorage.setItem("gc_session_table_source", "qr");
       } else {
         sessionStorage.removeItem("gc_session_table");
         sessionStorage.removeItem("gc_session_table_time");
+        sessionStorage.removeItem("gc_session_table_source");
       }
     } catch(e) {}
   } else {
     // Si pas de paramètre dans l'URL, vérifier si la session active dans l'onglet est récente (< 2h)
     try {
-      const sessTable = sessionStorage.getItem("gc_session_table");
+      const sessTable = normalizeAndValidateTable(sessionStorage.getItem("gc_session_table"));
       const sessTime = parseInt(sessionStorage.getItem("gc_session_table_time") || "0", 10);
+      const sessSource = sessionStorage.getItem("gc_session_table_source") || "";
       const isFresh = sessTime && (Date.now() - sessTime < 2 * 60 * 60 * 1000);
       if (sessTable && isFresh) {
-        clientTable = String(sessTable);
+        clientTable = sessTable;
+        window.GC_qrTableDetected = (sessSource === "qr");
       } else {
         clientTable = null;
+        window.GC_qrTableDetected = false;
         sessionStorage.removeItem("gc_session_table");
         sessionStorage.removeItem("gc_session_table_time");
+        sessionStorage.removeItem("gc_session_table_source");
       }
     } catch(e) {
       clientTable = null;
+      window.GC_qrTableDetected = false;
     }
   }
 
@@ -624,7 +638,7 @@ export function updateTableUI() {
       ar: "طاولة"
     };
     badge.textContent = clientTable ? `${tableText[lang] || "Table"} ${clientTable}` : (selectText[lang] || "Sélectionner Table");
-    badge.style.cursor = "pointer";
+    badge.style.cursor = (window.GC_qrTableDetected && clientTable) ? "default" : "pointer";
   }
   const ndTableBadge = document.getElementById("ndTableBadge");
   if (ndTableBadge) {
@@ -645,7 +659,9 @@ export function updateTableUI() {
 }
 
 export function setTable(num) {
-  clientTable = String(num);
+  const validTable = normalizeAndValidateTable(num);
+  if (!validTable) return;
+  clientTable = validTable;
   playTableSelectSound();
 
   // Sécurité : Ne jamais persister dans le localStorage du smartphone client
@@ -655,6 +671,7 @@ export function setTable(num) {
   try {
     sessionStorage.setItem("gc_session_table", clientTable);
     sessionStorage.setItem("gc_session_table_time", String(Date.now()));
+    sessionStorage.setItem("gc_session_table_source", "manual");
   } catch(e) {}
 
   updateTableUI();
@@ -1051,8 +1068,8 @@ export function GC_requestGpsAgain() {
 }
 
 /**
- * Porte de sortie : Permet au client de saisir directement son numéro de table
- * sans être bloqué par le refus ou l'impossibilité de la géolocalisation
+ * Sélection manuelle de table (anciens QR sans paramètre ?table=).
+ * Ne contourne jamais la vérification GPS obligatoire pour commander.
  */
 export function GC_chooseTableFallback() {
   playTapSound();
@@ -1062,10 +1079,7 @@ export function GC_chooseTableFallback() {
 
   GC_hideGpsBlocked();
 
-  // Autoriser uniquement la sélection du numéro, jamais le contournement du GPS.
-  window.GC_manualTableEntry = true;
-
-  // Ouvrir le sélecteur / pavé de table
+  // Ouvrir le sélecteur / pavé de table (sans jamais débloquer le GPS)
   if (typeof openTableModal === 'function') {
     openTableModal();
   } else if (typeof showTableSelectorModal === 'function') {

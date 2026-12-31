@@ -4902,6 +4902,7 @@
     timer: null,
     init() {
       console.log("\u{1F6F0}\uFE0F Initializing GPSService...");
+      this.toggleInteractiveControls(false, { showActionBar: false });
       this.checkLocation(true);
       this.timer = setInterval(() => {
         if (document.visibilityState === "visible") {
@@ -5051,7 +5052,17 @@
         }
       }
     },
-    toggleInteractiveControls(enable) {
+    enforceOnSiteAccess() {
+      if (this.isInside) return true;
+      this.toggleInteractiveControls(false, { showActionBar: false });
+      if (this.lastState === "outside" && typeof window.GC_showPreorderModal === "function") {
+        window.GC_showPreorderModal();
+      } else if (typeof window.GC_showGpsBlocked === "function") {
+        window.GC_showGpsBlocked();
+      }
+      return false;
+    },
+    toggleInteractiveControls(enable, { showActionBar = true } = {}) {
       const cabCall = document.getElementById("cabCallWaiter");
       const cabWater = document.getElementById("cabRequestWater");
       const cabBill = document.getElementById("cabRequestBill");
@@ -5060,8 +5071,12 @@
         if (!btn) return;
         if (enable) {
           btn.classList.remove("disabled-gps");
+          btn.disabled = false;
+          btn.removeAttribute("disabled");
         } else {
           btn.classList.add("disabled-gps");
+          btn.disabled = true;
+          btn.setAttribute("disabled", "disabled");
         }
       });
       if (cdSubmit) {
@@ -5071,11 +5086,15 @@
           cdSubmit.removeAttribute("disabled");
         } else {
           cdSubmit.classList.add("disabled-gps");
+          cdSubmit.disabled = true;
+          cdSubmit.setAttribute("disabled", "disabled");
         }
       }
-      const actionBar = document.getElementById("clientActionBar");
-      if (actionBar) {
-        actionBar.style.display = "block";
+      if (showActionBar) {
+        const actionBar = document.getElementById("clientActionBar");
+        if (actionBar) {
+          actionBar.style.display = "block";
+        }
       }
     }
   };
@@ -5946,6 +5965,15 @@
   function setPendingActionAfterTableSelect(action) {
     pendingActionAfterTableSelect = action;
   }
+  function normalizeAndValidateTable(raw) {
+    if (raw === null || raw === void 0) return null;
+    const str = String(raw).trim();
+    if (!str) return null;
+    const rawTable = Number(str);
+    const canonicalTable = Number.isInteger(rawTable) && rawTable > 0 && rawTable <= 57 ? rawTable <= 15 ? 100 + rawTable : rawTable <= 34 ? 185 + rawTable : 266 + rawTable : rawTable;
+    const isValidTable = Number.isInteger(canonicalTable) && (canonicalTable >= 101 && canonicalTable <= 115 || canonicalTable >= 201 && canonicalTable <= 219 || canonicalTable >= 301 && canonicalTable <= 323);
+    return isValidTable ? String(canonicalTable) : null;
+  }
   function parseTableFromUrl() {
     window.GC_qrTableDetected = false;
     try {
@@ -5955,35 +5983,39 @@
     const params = new URLSearchParams(window.location.search);
     const table = params.get("table") || params.get("t");
     if (table) {
-      const rawTable = Number(table);
-      const canonicalTable = Number.isInteger(rawTable) && rawTable > 0 && rawTable <= 57 ? rawTable <= 15 ? 100 + rawTable : rawTable <= 34 ? 185 + rawTable : 266 + rawTable : rawTable;
-      const isValidTable = Number.isInteger(canonicalTable) && (canonicalTable >= 101 && canonicalTable <= 115 || canonicalTable >= 201 && canonicalTable <= 219 || canonicalTable >= 301 && canonicalTable <= 323);
-      clientTable = isValidTable ? String(canonicalTable) : null;
+      clientTable = normalizeAndValidateTable(table);
       window.GC_qrTableDetected = Boolean(clientTable);
       try {
         if (clientTable) {
           sessionStorage.setItem("gc_session_table", clientTable);
           sessionStorage.setItem("gc_session_table_time", String(Date.now()));
+          sessionStorage.setItem("gc_session_table_source", "qr");
         } else {
           sessionStorage.removeItem("gc_session_table");
           sessionStorage.removeItem("gc_session_table_time");
+          sessionStorage.removeItem("gc_session_table_source");
         }
       } catch (e) {
       }
     } else {
       try {
-        const sessTable = sessionStorage.getItem("gc_session_table");
+        const sessTable = normalizeAndValidateTable(sessionStorage.getItem("gc_session_table"));
         const sessTime = parseInt(sessionStorage.getItem("gc_session_table_time") || "0", 10);
+        const sessSource = sessionStorage.getItem("gc_session_table_source") || "";
         const isFresh = sessTime && Date.now() - sessTime < 2 * 60 * 60 * 1e3;
         if (sessTable && isFresh) {
-          clientTable = String(sessTable);
+          clientTable = sessTable;
+          window.GC_qrTableDetected = sessSource === "qr";
         } else {
           clientTable = null;
+          window.GC_qrTableDetected = false;
           sessionStorage.removeItem("gc_session_table");
           sessionStorage.removeItem("gc_session_table_time");
+          sessionStorage.removeItem("gc_session_table_source");
         }
       } catch (e) {
         clientTable = null;
+        window.GC_qrTableDetected = false;
       }
     }
     updateTableUI();
@@ -6008,7 +6040,7 @@
         ar: "\u0637\u0627\u0648\u0644\u0629"
       };
       badge.textContent = clientTable ? `${tableText[lang] || "Table"} ${clientTable}` : selectText[lang] || "S\xE9lectionner Table";
-      badge.style.cursor = "pointer";
+      badge.style.cursor = window.GC_qrTableDetected && clientTable ? "default" : "pointer";
     }
     const ndTableBadge = document.getElementById("ndTableBadge");
     if (ndTableBadge) {
@@ -6028,7 +6060,9 @@
     }
   }
   function setTable(num) {
-    clientTable = String(num);
+    const validTable = normalizeAndValidateTable(num);
+    if (!validTable) return;
+    clientTable = validTable;
     playTableSelectSound();
     try {
       localStorage.removeItem("grey_corner_table");
@@ -6037,6 +6071,7 @@
     try {
       sessionStorage.setItem("gc_session_table", clientTable);
       sessionStorage.setItem("gc_session_table_time", String(Date.now()));
+      sessionStorage.setItem("gc_session_table_source", "manual");
     } catch (e) {
     }
     updateTableUI();
@@ -6380,7 +6415,6 @@
     playTapSound();
     if (window.GC_qrTableDetected && clientTable) return;
     GC_hideGpsBlocked();
-    window.GC_manualTableEntry = true;
     if (typeof openTableModal === "function") {
       openTableModal();
     } else if (typeof showTableSelectorModal === "function") {
@@ -6479,6 +6513,20 @@
     cooldowns[type] = Date.now();
   }
   function triggerQuickServiceCall(clientTable2, type) {
+    if (!GPSService || !GPSService.isInside) {
+      const gpsMsgs = {
+        fr: "Localisation GPS requise sur place pour appeler un serveur.",
+        en: "On-site GPS location is required to call a waiter.",
+        de: "GPS-Standort vor Ort erforderlich, um einen Kellner zu rufen.",
+        es: "Se requiere ubicaci\xF3n GPS en el local para llamar a un camarero.",
+        ar: "\u062A\u062D\u062F\u064A\u062F \u0627\u0644\u0645\u0648\u0642\u0639 GPS \u062F\u0627\u062E\u0644 \u0627\u0644\u0645\u0642\u0647\u0649 \u0645\u0637\u0644\u0648\u0628 \u0644\u0627\u0633\u062A\u062F\u0639\u0627\u0621 \u0627\u0644\u0646\u0627\u062F\u0644."
+      };
+      showToast(gpsMsgs[currentLang] || gpsMsgs.fr);
+      if (GPSService && typeof GPSService.enforceOnSiteAccess === "function") {
+        GPSService.enforceOnSiteAccess();
+      }
+      return;
+    }
     if (!clientTable2) {
       const tableMsgs = {
         fr: "Veuillez choisir votre num\xE9ro de table.",
@@ -6914,6 +6962,21 @@ ${lines}\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
   }
   function submitPreOrder(clientTable2, onComplete) {
     if (!clientCart || clientCart.length === 0) return;
+    if (!GPSService || !GPSService.isInside) {
+      const gpsMsgs = {
+        fr: "Localisation GPS requise sur place pour envoyer une commande.",
+        en: "On-site GPS location is required to send an order.",
+        de: "GPS-Standort vor Ort erforderlich, um eine Bestellung zu senden.",
+        es: "Se requiere ubicaci\xF3n GPS en el local para enviar un pedido.",
+        ar: "\u062A\u062D\u062F\u064A\u062F \u0627\u0644\u0645\u0648\u0642\u0639 GPS \u062F\u0627\u062E\u0644 \u0627\u0644\u0645\u0642\u0647\u0649 \u0645\u0637\u0644\u0648\u0628 \u0644\u0625\u0631\u0633\u0627\u0644 \u0627\u0644\u0637\u0644\u0628."
+      };
+      showToast(gpsMsgs[currentLang] || gpsMsgs.fr);
+      if (GPSService && typeof GPSService.enforceOnSiteAccess === "function") {
+        GPSService.enforceOnSiteAccess();
+      }
+      if (onComplete) onComplete();
+      return;
+    }
     const btn = document.getElementById("cdSubmitBtn");
     const spinner = document.getElementById("cdSubmitSpinner");
     const resetBtn = () => {
