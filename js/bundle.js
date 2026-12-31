@@ -4775,6 +4775,16 @@
     };
     return msgs[lang] || msgs.fr;
   }
+  function getRestaurantClosedMessage(lang = "fr") {
+    const msgs = {
+      fr: "Le caf\xE9 est actuellement ferm\xE9 (ouvert tous les jours de 07h00 \xE0 23h00).",
+      en: "The caf\xE9 is currently closed (open daily from 07:00 to 23:00).",
+      de: "Das Caf\xE9 ist derzeit geschlossen (t\xE4glich ge\xF6ffnet von 07:00 bis 23:00 Uhr).",
+      es: "La cafeter\xEDa est\xE1 cerrada actualmente (abierto todos los d\xEDas de 07:00 a 23:00).",
+      ar: "\u0627\u0644\u0645\u0642\u0647\u0649 \u0645\u063A\u0644\u0642 \u062D\u0627\u0644\u064A\u0627\u064B (\u0645\u0641\u062A\u0648\u062D \u064A\u0648\u0645\u064A\u0627\u064B \u0645\u0646 \u0627\u0644\u0633\u0627\u0639\u0629 07:00 \u0625\u0644\u0649 23:00)."
+    };
+    return msgs[lang] || msgs.fr;
+  }
   function updateScheduleUI() {
     const badge = document.getElementById("headerStatusBadge");
     const textEl = document.getElementById("headerStatusText");
@@ -4812,17 +4822,23 @@
         el.classList.toggle("is-ended", !isAvail);
       });
     }
+    const currOpen = isRestaurantOpen();
     const currB = isBreakfastAvailable();
     const currK = isKitchenAvailable();
     const currC = isCouscousAvailable();
-    if (window._prevBreakfastAvailable !== void 0 && (window._prevBreakfastAvailable !== currB || window._prevKitchenAvailable !== currK || window._prevCouscousAvailable !== currC)) {
+    if (window._prevRestaurantOpen !== void 0 && (window._prevRestaurantOpen !== currOpen || window._prevBreakfastAvailable !== currB || window._prevKitchenAvailable !== currK || window._prevCouscousAvailable !== currC)) {
+      window._prevRestaurantOpen = currOpen;
       window._prevBreakfastAvailable = currB;
       window._prevKitchenAvailable = currK;
       window._prevCouscousAvailable = currC;
       if (typeof window.renderMenu === "function") {
         window.renderMenu();
       }
+      if (typeof window.updateCartUI === "function") {
+        window.updateCartUI();
+      }
     } else {
+      window._prevRestaurantOpen = currOpen;
       window._prevBreakfastAvailable = currB;
       window._prevKitchenAvailable = currK;
       window._prevCouscousAvailable = currC;
@@ -4839,6 +4855,7 @@
   window.getCouscousBlockedMessage = getCouscousBlockedMessage;
   window.getKitchenBlockedMessage = getKitchenBlockedMessage;
   window.getBreakfastBlockedMessage = getBreakfastBlockedMessage;
+  window.getRestaurantClosedMessage = getRestaurantClosedMessage;
   window.updateScheduleUI = updateScheduleUI;
   window.getKitchenScheduleInfo = getKitchenScheduleInfo;
   window.getKitchenNoticeInner = getKitchenNoticeInner;
@@ -5301,6 +5318,10 @@
   }
   function addToCart(menuItem, choices = null) {
     if (!menuItem) return;
+    if (!isRestaurantOpen()) {
+      showToast(getRestaurantClosedMessage(currentLang));
+      return;
+    }
     const catId = menuItem.categoryId || "";
     const nameFr = menuItem.name && menuItem.name.fr ? menuItem.name.fr : String(menuItem.name || "");
     if (catId === "petit-dejeuner" && !isBreakfastAvailable()) {
@@ -5349,6 +5370,14 @@
   }
   function checkCartBlockedItems(cart = clientCart) {
     if (!cart || cart.length === 0) return { blocked: false };
+    if (!isRestaurantOpen()) {
+      return {
+        blocked: true,
+        reason: "closed",
+        message: getRestaurantClosedMessage(currentLang),
+        item: cart[0]
+      };
+    }
     const breakfastBlocked = !isBreakfastAvailable();
     const kitchenBlocked = !isKitchenAvailable();
     const couscousBlocked = !isCouscousAvailable();
@@ -5423,13 +5452,15 @@
           const drinkChoicesStr = item.drinkChoices && item.drinkChoices.length > 0 ? `<div style="font-size:0.75rem; color:var(--sc-gold-light); margin-top:2px;">${choiceIcon} ${item.drinkChoices.join(", ")}</div>` : "";
           const itemCatId = item.categoryId || (item.categoryNameFr ? item.categoryNameFr.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") : "");
           const itemNameFr = item.name && item.name.fr ? item.name.fr : String(item.name || "");
+          const isItemCafeClosed = !isRestaurantOpen();
           const isItemBreakfastBlocked = itemCatId === "petit-dejeuner" && !isBreakfastAvailable();
           const isItemCouscousBlocked = isCouscousCategory(itemCatId, itemNameFr) && !isCouscousAvailable();
           const isItemKitchenBlocked = isKitchenCategory(itemCatId) && !isKitchenAvailable();
-          const isItemBlocked = isItemBreakfastBlocked || isItemKitchenBlocked || isItemCouscousBlocked;
+          const isItemBlocked = isItemCafeClosed || isItemBreakfastBlocked || isItemKitchenBlocked || isItemCouscousBlocked;
+          const closedTagText = currentLang === "en" ? "Caf\xE9 closed (07:00-23:00)" : currentLang === "ar" ? "\u0627\u0644\u0645\u0642\u0647\u0649 \u0645\u063A\u0644\u0642 (07:00-23:00)" : currentLang === "es" ? "Cerrado (07h-23h)" : currentLang === "de" ? "Geschlossen (07-23h)" : "Caf\xE9 ferm\xE9 (07h-23h)";
           const couscousTagText = currentLang === "en" ? "Fridays 12:00-17:00 only" : currentLang === "ar" ? "\u0627\u0644\u062C\u0645\u0639\u0629 12-17 \u0641\u0642\u0637" : currentLang === "es" ? "Viernes 12h-17h solo" : currentLang === "de" ? "Nur Fr. 12-17h" : "Vendredi 12h-17h uniquement";
           const blockedBadge = isItemBlocked ? `<div class="cd-item-blocked-tag" style="display:inline-flex; align-items:center; gap:4px; font-size:0.72rem; color:#ef4444; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.25); border-radius:4px; padding:2px 6px; margin-top:3px; font-weight:500;">
-               <span>\u26A0\uFE0F</span> ${isItemCouscousBlocked ? couscousTagText : isItemBreakfastBlocked ? currentLang === "en" ? "Breakfast ended" : currentLang === "ar" ? "\u0641\u0637\u0648\u0631 \u0627\u0644\u0635\u0628\u0627\u062D \u0627\u0646\u062A\u0647\u0649" : "Petit-d\xE9jeuner termin\xE9" : currentLang === "en" ? "Kitchen closed" : currentLang === "ar" ? "\u0627\u0644\u0645\u0637\u0628\u062E \u0645\u063A\u0644\u0642" : "Cuisine ferm\xE9e"}
+               <span>\u26A0\uFE0F</span> ${isItemCafeClosed ? closedTagText : isItemCouscousBlocked ? couscousTagText : isItemBreakfastBlocked ? currentLang === "en" ? "Breakfast ended" : currentLang === "ar" ? "\u0641\u0637\u0648\u0631 \u0627\u0644\u0635\u0628\u0627\u062D \u0627\u0646\u062A\u0647\u0649" : "Petit-d\xE9jeuner termin\xE9" : currentLang === "en" ? "Kitchen closed" : currentLang === "ar" ? "\u0627\u0644\u0645\u0637\u0628\u062E \u0645\u063A\u0644\u0642" : "Cuisine ferm\xE9e"}
              </div>` : "";
           if (isItemBlocked) {
             itemDiv.classList.add("cd-item-disabled");
@@ -5922,6 +5953,10 @@
         ar: "\u0645\u0631\u0627\u0641\u0642\u062A\u0627\u0646 \u0645\u0646 \u0627\u062E\u062A\u064A\u0627\u0631\u0643 \u0645\u0634\u0645\u0648\u0644\u062A\u0627\u0646 \u0645\u062C\u0627\u0646\u0627\u064B \u0645\u0639 \u0643\u0644 \u0637\u0628\u0642 \u0631\u0626\u064A\u0633\u064A."
       };
       showToast(infoMsgs[currentLang] || infoMsgs.fr);
+      return;
+    }
+    if (!isRestaurantOpen()) {
+      showToast(getRestaurantClosedMessage(currentLang));
       return;
     }
     if (isCouscousCategory(catId, nameFr) && !isCouscousAvailable()) {
@@ -7420,13 +7455,14 @@ ${lines}\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
     const isBreakfast = categoryId === "petit-dejeuner";
     const isKitchen = isKitchenCategory(categoryId);
     const isCouscous = isCouscousCategory(categoryId, item.name?.fr || item.name);
+    const isCafeClosed = !isRestaurantOpen();
     const isBreakfastBlocked = isBreakfast && !isBreakfastAvailable();
     const isKitchenBlocked = isKitchen && !isKitchenAvailable();
     const isCouscousBlocked = isCouscous && !isCouscousAvailable();
-    const isOver = isBreakfastBlocked || isKitchenBlocked || isCouscousBlocked;
+    const isOver = isCafeClosed || isBreakfastBlocked || isKitchenBlocked || isCouscousBlocked;
     card.className = `hub-card menu-item ${isOver ? "hub-card-disabled" : ""}`;
     if (isOver) {
-      card.dataset.blockedReason = isCouscousBlocked ? "couscous" : isKitchenBlocked ? "kitchen" : "breakfast";
+      card.dataset.blockedReason = isCafeClosed ? "closed" : isCouscousBlocked ? "couscous" : isKitchenBlocked ? "kitchen" : "breakfast";
     }
     card.id = `item-${categoryId}-${itemIndex}`;
     card.style.setProperty("--item-index", itemIndex);
@@ -7437,7 +7473,10 @@ ${lines}\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
     const badgeNewText = currentLang === "en" ? "NEW" : currentLang === "de" ? "NEU" : currentLang === "es" ? "NUEVO" : currentLang === "ar" ? "\u062C\u062F\u064A\u062F" : "NOUVEAU";
     let orderBtnText = "";
     let unavailBadgeText = "";
-    if (isBreakfastBlocked) {
+    if (isCafeClosed) {
+      orderBtnText = currentLang === "en" ? "Closed" : currentLang === "de" ? "Geschlossen" : currentLang === "es" ? "Cerrado" : currentLang === "ar" ? "\u0645\u063A\u0644\u0642" : "Ferm\xE9";
+      unavailBadgeText = currentLang === "en" ? "\u{1F319} Closed \u2022 Opens at 07:00" : currentLang === "de" ? "\u{1F319} Geschlossen \u2022 Ab 07:00" : currentLang === "es" ? "\u{1F319} Cerrado \u2022 Abre a las 07:00" : currentLang === "ar" ? "\u{1F319} \u0645\u063A\u0644\u0642 \u2022 \u064A\u0641\u062A\u062D 07:00" : "\u{1F319} Ferm\xE9 \u2022 Ouvre \xE0 07h00";
+    } else if (isBreakfastBlocked) {
       orderBtnText = currentLang === "en" ? "Ended" : currentLang === "de" ? "Beendet" : currentLang === "es" ? "Finalizado" : currentLang === "ar" ? "\u0627\u0646\u062A\u0647\u0649" : "Termin\xE9";
       unavailBadgeText = currentLang === "en" ? "\u{1F552} Until 13h (14h w-e)" : currentLang === "de" ? "\u{1F552} Bis 13h (14h WE)" : currentLang === "es" ? "\u{1F552} Hasta las 13h (14h finde)" : currentLang === "ar" ? "\u{1F552} \u062D\u062A\u0649 13:00 (14:00 \u0639\u0637\u0644\u0629)" : "\u{1F552} Servi jusqu'\xE0 13h (14h w-e)";
     } else if (isCouscousBlocked) {
@@ -7707,16 +7746,19 @@ ${lines}\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
       const isBreakfast = item.categoryId === "petit-dejeuner";
       const isKitchen = isKitchenCategory(item.categoryId);
       const isCouscous = isCouscousCategory(item.categoryId, item.name?.fr || item.name);
+      const isCafeClosed = !isRestaurantOpen();
       const isBreakfastBlocked = isBreakfast && !isBreakfastAvailable();
       const isKitchenBlocked = isKitchen && !isKitchenAvailable();
       const isCouscousBlocked = isCouscous && !isCouscousAvailable();
-      const isBlocked = isBreakfastBlocked || isKitchenBlocked || isCouscousBlocked;
+      const isBlocked = isCafeClosed || isBreakfastBlocked || isKitchenBlocked || isCouscousBlocked;
       if (isBlocked) {
         lbAddBtn.disabled = true;
         lbAddBtn.classList.add("btn-disabled");
         lbAddBtn.style.opacity = "0.55";
         lbAddBtn.style.cursor = "not-allowed";
-        if (isCouscousBlocked) {
+        if (isCafeClosed) {
+          lbAddBtn.textContent = currentLang === "en" ? "Closed \u2022 Opens at 07:00" : currentLang === "de" ? "Geschlossen \u2022 Ab 07:00" : currentLang === "es" ? "Cerrado \u2022 Abre a las 07:00" : currentLang === "ar" ? "\u0645\u063A\u0644\u0642 \u2022 \u064A\u0641\u062A\u062D 07:00" : "Ferm\xE9 \u2022 Ouvre \xE0 07h00";
+        } else if (isCouscousBlocked) {
           const cInfo = getCouscousScheduleInfo();
           const cText = cInfo.isBefore ? currentLang === "en" ? "Couscous from 12:00" : currentLang === "ar" ? "\u0627\u0644\u0643\u0633\u0643\u0633 \u0645\u0646 12:00" : "Couscous d\xE8s 12h00" : cInfo.isAfter ? currentLang === "en" ? "Service Ended (17:00)" : currentLang === "ar" ? "\u0627\u0646\u062A\u0647\u062A \u0627\u0644\u062E\u062F\u0645\u0629 (17:00)" : "Service Termin\xE9 (17h00)" : currentLang === "en" ? "Vendredi (12h-17h)" : currentLang === "ar" ? "\u0627\u0644\u062C\u0645\u0639\u0629 (12-17)" : "Vendredi (12h-17h)";
           lbAddBtn.textContent = cText;
@@ -7822,7 +7864,9 @@ ${lines}\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
           const card2 = addBtn.closest(".hub-card");
           if (card2 && card2._menuItem) {
             if (card2.classList.contains("hub-card-disabled") || addBtn.disabled) {
-              if (card2.dataset.blockedReason === "couscous" || isCouscousCategory(card2._menuItem.categoryId, card2._menuItem.name?.fr || card2._menuItem.name)) {
+              if (card2.dataset.blockedReason === "closed" || !isRestaurantOpen()) {
+                showToast(getRestaurantClosedMessage(currentLang));
+              } else if (card2.dataset.blockedReason === "couscous" || isCouscousCategory(card2._menuItem.categoryId, card2._menuItem.name?.fr || card2._menuItem.name)) {
                 showToast(getCouscousBlockedMessage(currentLang));
               } else if (card2.dataset.blockedReason === "kitchen" || isKitchenCategory(card2._menuItem.categoryId)) {
                 showToast(getKitchenBlockedMessage(currentLang));

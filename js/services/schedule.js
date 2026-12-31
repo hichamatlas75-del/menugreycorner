@@ -555,6 +555,20 @@ export function getBreakfastBlockedMessage(lang = "fr") {
 }
 
 /**
+ * Localized message when the entire café/restaurant is closed (23:00 – 07:00)
+ */
+export function getRestaurantClosedMessage(lang = "fr") {
+  const msgs = {
+    fr: "Le café est actuellement fermé (ouvert tous les jours de 07h00 à 23h00).",
+    en: "The café is currently closed (open daily from 07:00 to 23:00).",
+    de: "Das Café ist derzeit geschlossen (täglich geöffnet von 07:00 bis 23:00 Uhr).",
+    es: "La cafetería está cerrada actualmente (abierto todos los días de 07:00 a 23:00).",
+    ar: "المقهى مغلق حالياً (مفتوح يومياً من الساعة 07:00 إلى 23:00)."
+  };
+  return msgs[lang] || msgs.fr;
+}
+
+/**
  * Update the dynamic opening badge in the header
  */
 export function updateScheduleUI() {
@@ -604,21 +618,28 @@ export function updateScheduleUI() {
   }
 
   // Check for real-time state changes and re-render dishes if needed
+  const currOpen = isRestaurantOpen();
   const currB = isBreakfastAvailable();
   const currK = isKitchenAvailable();
   const currC = isCouscousAvailable();
-  if (window._prevBreakfastAvailable !== undefined && (
+  if (window._prevRestaurantOpen !== undefined && (
+    window._prevRestaurantOpen !== currOpen ||
     window._prevBreakfastAvailable !== currB ||
     window._prevKitchenAvailable !== currK ||
     window._prevCouscousAvailable !== currC
   )) {
+    window._prevRestaurantOpen = currOpen;
     window._prevBreakfastAvailable = currB;
     window._prevKitchenAvailable = currK;
     window._prevCouscousAvailable = currC;
     if (typeof window.renderMenu === "function") {
       window.renderMenu();
     }
+    if (typeof window.updateCartUI === "function") {
+      window.updateCartUI();
+    }
   } else {
+    window._prevRestaurantOpen = currOpen;
     window._prevBreakfastAvailable = currB;
     window._prevKitchenAvailable = currK;
     window._prevCouscousAvailable = currC;
@@ -637,6 +658,7 @@ window.getCouscousNoticeInner = getCouscousNoticeInner;
 window.getCouscousBlockedMessage = getCouscousBlockedMessage;
 window.getKitchenBlockedMessage = getKitchenBlockedMessage;
 window.getBreakfastBlockedMessage = getBreakfastBlockedMessage;
+window.getRestaurantClosedMessage = getRestaurantClosedMessage;
 window.updateScheduleUI = updateScheduleUI;
 window.getKitchenScheduleInfo = getKitchenScheduleInfo;
 window.getKitchenNoticeInner = getKitchenNoticeInner;

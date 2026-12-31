@@ -2,11 +2,13 @@ import { updateCartUI, addToCart, showToast } from '../services/cart.js';
 import { getTableZoneName } from '../config/firebase.js';
 import { currentLang } from '../services/i18n.js';
 import {
+  isRestaurantOpen,
   isBreakfastAvailable,
   isKitchenAvailable,
   isKitchenCategory,
   isCouscousAvailable,
   isCouscousCategory,
+  getRestaurantClosedMessage,
   getKitchenBlockedMessage,
   getBreakfastBlockedMessage,
   getCouscousBlockedMessage
@@ -490,6 +492,12 @@ export function checkItemOptionsAndAdd(menuItem) {
       ar: "مرافقتان من اختيارك مشمولتان مجاناً مع كل طبق رئيسي."
     };
     showToast(infoMsgs[currentLang] || infoMsgs.fr);
+    return;
+  }
+
+  // Global café closing hours check (23:00 - 07:00)
+  if (!isRestaurantOpen()) {
+    showToast(getRestaurantClosedMessage(currentLang));
     return;
   }
 

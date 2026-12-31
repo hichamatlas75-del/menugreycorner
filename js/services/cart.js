@@ -4,11 +4,13 @@
 
 import { currentLang } from './i18n.js';
 import {
+  isRestaurantOpen,
   isBreakfastAvailable,
   isKitchenAvailable,
   isKitchenCategory,
   isCouscousAvailable,
   isCouscousCategory,
+  getRestaurantClosedMessage,
   getKitchenBlockedMessage,
   getBreakfastBlockedMessage,
   getCouscousBlockedMessage
@@ -57,6 +59,11 @@ export function showToast(message) {
 
 export function addToCart(menuItem, choices = null) {
   if (!menuItem) return;
+
+  if (!isRestaurantOpen()) {
+    showToast(getRestaurantClosedMessage(currentLang));
+    return;
+  }
 
   const catId = menuItem.categoryId || "";
   const nameFr = (menuItem.name && menuItem.name.fr) ? menuItem.name.fr : String(menuItem.name || "");
@@ -109,6 +116,14 @@ export function addToCart(menuItem, choices = null) {
 
 export function checkCartBlockedItems(cart = clientCart) {
   if (!cart || cart.length === 0) return { blocked: false };
+  if (!isRestaurantOpen()) {
+    return {
+      blocked: true,
+      reason: "closed",
+      message: getRestaurantClosedMessage(currentLang),
+      item: cart[0]
+    };
+  }
   const breakfastBlocked = !isBreakfastAvailable();
   const kitchenBlocked = !isKitchenAvailable();
   const couscousBlocked = !isCouscousAvailable();
@@ -197,10 +212,17 @@ export function updateCartUI() {
 
         const itemCatId = item.categoryId || (item.categoryNameFr ? item.categoryNameFr.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") : "");
         const itemNameFr = (item.name && item.name.fr) ? item.name.fr : String(item.name || "");
+        const isItemCafeClosed = !isRestaurantOpen();
         const isItemBreakfastBlocked = (itemCatId === "petit-dejeuner" && !isBreakfastAvailable());
         const isItemCouscousBlocked = (isCouscousCategory(itemCatId, itemNameFr) && !isCouscousAvailable());
         const isItemKitchenBlocked = (isKitchenCategory(itemCatId) && !isKitchenAvailable());
-        const isItemBlocked = isItemBreakfastBlocked || isItemKitchenBlocked || isItemCouscousBlocked;
+        const isItemBlocked = isItemCafeClosed || isItemBreakfastBlocked || isItemKitchenBlocked || isItemCouscousBlocked;
+
+        const closedTagText = currentLang === 'en' ? 'Café closed (07:00-23:00)'
+          : currentLang === 'ar' ? 'المقهى مغلق (07:00-23:00)'
+          : currentLang === 'es' ? 'Cerrado (07h-23h)'
+          : currentLang === 'de' ? 'Geschlossen (07-23h)'
+          : 'Café fermé (07h-23h)';
 
         const couscousTagText = currentLang === 'en' ? 'Fridays 12:00-17:00 only'
           : currentLang === 'ar' ? 'الجمعة 12-17 فقط'
@@ -210,11 +232,13 @@ export function updateCartUI() {
 
         const blockedBadge = isItemBlocked
           ? `<div class="cd-item-blocked-tag" style="display:inline-flex; align-items:center; gap:4px; font-size:0.72rem; color:#ef4444; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.25); border-radius:4px; padding:2px 6px; margin-top:3px; font-weight:500;">
-               <span>⚠️</span> ${isItemCouscousBlocked
-                 ? couscousTagText
-                 : isItemBreakfastBlocked
-                   ? (currentLang === 'en' ? 'Breakfast ended' : currentLang === 'ar' ? 'فطور الصباح انتهى' : 'Petit-déjeuner terminé')
-                   : (currentLang === 'en' ? 'Kitchen closed' : currentLang === 'ar' ? 'المطبخ مغلق' : 'Cuisine fermée')}
+               <span>⚠️</span> ${isItemCafeClosed
+                 ? closedTagText
+                 : isItemCouscousBlocked
+                   ? couscousTagText
+                   : isItemBreakfastBlocked
+                     ? (currentLang === 'en' ? 'Breakfast ended' : currentLang === 'ar' ? 'فطور الصباح انتهى' : 'Petit-déjeuner terminé')
+                     : (currentLang === 'en' ? 'Kitchen closed' : currentLang === 'ar' ? 'المطبخ مغلق' : 'Cuisine fermée')}
              </div>`
           : '';
 

@@ -9,11 +9,13 @@ import { currentLang } from '../services/i18n.js';
 import { addToCart, showToast } from '../services/cart.js';
 import { closeBurgerMenu, checkItemOptionsAndAdd } from './modals.js';
 import {
+  isRestaurantOpen,
   isBreakfastAvailable,
   isKitchenAvailable,
   isKitchenCategory,
   isCouscousAvailable,
   isCouscousCategory,
+  getRestaurantClosedMessage,
   getCouscousScheduleInfo,
   getCouscousNoticeInner,
   getCouscousBlockedMessage,
@@ -424,14 +426,15 @@ function createDishCard(item, categoryId, itemIndex, categoryBadge = "") {
   const isKitchen = isKitchenCategory(categoryId);
   const isCouscous = isCouscousCategory(categoryId, item.name?.fr || item.name);
 
+  const isCafeClosed = !isRestaurantOpen();
   const isBreakfastBlocked = isBreakfast && !isBreakfastAvailable();
   const isKitchenBlocked = isKitchen && !isKitchenAvailable();
   const isCouscousBlocked = isCouscous && !isCouscousAvailable();
-  const isOver = isBreakfastBlocked || isKitchenBlocked || isCouscousBlocked;
+  const isOver = isCafeClosed || isBreakfastBlocked || isKitchenBlocked || isCouscousBlocked;
 
   card.className = `hub-card menu-item ${isOver ? "hub-card-disabled" : ""}`;
   if (isOver) {
-    card.dataset.blockedReason = isCouscousBlocked ? "couscous" : isKitchenBlocked ? "kitchen" : "breakfast";
+    card.dataset.blockedReason = isCafeClosed ? "closed" : isCouscousBlocked ? "couscous" : isKitchenBlocked ? "kitchen" : "breakfast";
   }
   card.id = `item-${categoryId}-${itemIndex}`;
   card.style.setProperty("--item-index", itemIndex);
@@ -450,7 +453,19 @@ function createDishCard(item, categoryId, itemIndex, categoryBadge = "") {
   let orderBtnText = "";
   let unavailBadgeText = "";
 
-  if (isBreakfastBlocked) {
+  if (isCafeClosed) {
+    orderBtnText = currentLang === "en" ? "Closed"
+      : currentLang === "de" ? "Geschlossen"
+        : currentLang === "es" ? "Cerrado"
+          : currentLang === "ar" ? "مغلق"
+            : "Fermé";
+
+    unavailBadgeText = currentLang === "en" ? "🌙 Closed • Opens at 07:00"
+      : currentLang === "de" ? "🌙 Geschlossen • Ab 07:00"
+        : currentLang === "es" ? "🌙 Cerrado • Abre a las 07:00"
+          : currentLang === "ar" ? "🌙 مغلق • يفتح 07:00"
+            : "🌙 Fermé • Ouvre à 07h00";
+  } else if (isBreakfastBlocked) {
     orderBtnText = currentLang === "en" ? "Ended"
       : currentLang === "de" ? "Beendet"
         : currentLang === "es" ? "Finalizado"
@@ -768,17 +783,24 @@ export function openLightboxForItem(item, imgUrl) {
     const isBreakfast = (item.categoryId === "petit-dejeuner");
     const isKitchen = isKitchenCategory(item.categoryId);
     const isCouscous = isCouscousCategory(item.categoryId, item.name?.fr || item.name);
+    const isCafeClosed = !isRestaurantOpen();
     const isBreakfastBlocked = isBreakfast && !isBreakfastAvailable();
     const isKitchenBlocked = isKitchen && !isKitchenAvailable();
     const isCouscousBlocked = isCouscous && !isCouscousAvailable();
-    const isBlocked = isBreakfastBlocked || isKitchenBlocked || isCouscousBlocked;
+    const isBlocked = isCafeClosed || isBreakfastBlocked || isKitchenBlocked || isCouscousBlocked;
 
     if (isBlocked) {
       lbAddBtn.disabled = true;
       lbAddBtn.classList.add("btn-disabled");
       lbAddBtn.style.opacity = "0.55";
       lbAddBtn.style.cursor = "not-allowed";
-      if (isCouscousBlocked) {
+      if (isCafeClosed) {
+        lbAddBtn.textContent = currentLang === "en" ? "Closed • Opens at 07:00"
+          : currentLang === "de" ? "Geschlossen • Ab 07:00"
+            : currentLang === "es" ? "Cerrado • Abre a las 07:00"
+              : currentLang === "ar" ? "مغلق • يفتح 07:00"
+                : "Fermé • Ouvre à 07h00";
+      } else if (isCouscousBlocked) {
         const cInfo = getCouscousScheduleInfo();
         const cText = cInfo.isBefore
           ? (currentLang === "en" ? "Couscous from 12:00" : currentLang === "ar" ? "الكسكس من 12:00" : "Couscous dès 12h00")
@@ -932,7 +954,9 @@ export function renderMenu() {
         const card = addBtn.closest(".hub-card");
         if (card && card._menuItem) {
           if (card.classList.contains("hub-card-disabled") || addBtn.disabled) {
-            if (card.dataset.blockedReason === "couscous" || isCouscousCategory(card._menuItem.categoryId, card._menuItem.name?.fr || card._menuItem.name)) {
+            if (card.dataset.blockedReason === "closed" || !isRestaurantOpen()) {
+              showToast(getRestaurantClosedMessage(currentLang));
+            } else if (card.dataset.blockedReason === "couscous" || isCouscousCategory(card._menuItem.categoryId, card._menuItem.name?.fr || card._menuItem.name)) {
               showToast(getCouscousBlockedMessage(currentLang));
             } else if (card.dataset.blockedReason === "kitchen" || isKitchenCategory(card._menuItem.categoryId)) {
               showToast(getKitchenBlockedMessage(currentLang));
