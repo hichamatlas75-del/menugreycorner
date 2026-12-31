@@ -181,6 +181,13 @@ export const GPSService = {
     this.lastState = state;
     const currentLangTexts = textMap[currentLang] || textMap.fr;
 
+    // Un QR personnalisé supprime seulement la saisie manuelle de table.
+    // Il ne modifie jamais la décision du geofencing.
+    const tableFallbackButton = document.getElementById("gpsBtnTableFallback");
+    if (tableFallbackButton) {
+      tableFallbackButton.style.display = window.GC_qrTableDetected ? "none" : "";
+    }
+
     if (state === 'inside') {
       badge.classList.add("gps-inside");
       text.textContent = currentLangTexts.inside;
@@ -208,26 +215,20 @@ export const GPSService = {
     } else if (state === 'denied') {
       badge.classList.add("gps-denied");
       text.textContent = currentLangTexts.denied;
-      if (window.GC_manualTableEntry) {
-        this.toggleInteractiveControls(true);
-      } else {
-        this.toggleInteractiveControls(false);
-        if (!window._GC_gpsBlockedShown && typeof window.GC_showGpsBlocked === "function") {
-          window._GC_gpsBlockedShown = true;
-          window.GC_showGpsBlocked();
-        }
+      // La saisie manuelle (ancien QR) ne contourne jamais la géolocalisation.
+      this.toggleInteractiveControls(false);
+      if (!window._GC_gpsBlockedShown && typeof window.GC_showGpsBlocked === "function") {
+        window._GC_gpsBlockedShown = true;
+        window.GC_showGpsBlocked();
       }
     } else {
       badge.classList.add("gps-error");
       text.textContent = currentLangTexts.error;
-      if (window.GC_manualTableEntry) {
-        this.toggleInteractiveControls(true);
-      } else {
-        this.toggleInteractiveControls(false);
-        if (!window._GC_gpsBlockedShown && typeof window.GC_showGpsBlocked === "function") {
-          window._GC_gpsBlockedShown = true;
-          window.GC_showGpsBlocked();
-        }
+      // La saisie manuelle (ancien QR) ne contourne jamais la géolocalisation.
+      this.toggleInteractiveControls(false);
+      if (!window._GC_gpsBlockedShown && typeof window.GC_showGpsBlocked === "function") {
+        window._GC_gpsBlockedShown = true;
+        window.GC_showGpsBlocked();
       }
     }
   },
