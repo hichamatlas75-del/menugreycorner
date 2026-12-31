@@ -5005,6 +5005,10 @@
       };
       this.lastState = state;
       const currentLangTexts = textMap[currentLang] || textMap.fr;
+      const tableFallbackButton = document.getElementById("gpsBtnTableFallback");
+      if (tableFallbackButton) {
+        tableFallbackButton.style.display = window.GC_qrTableDetected ? "none" : "";
+      }
       if (state === "inside") {
         badge.classList.add("gps-inside");
         text.textContent = currentLangTexts.inside;
@@ -5032,26 +5036,18 @@
       } else if (state === "denied") {
         badge.classList.add("gps-denied");
         text.textContent = currentLangTexts.denied;
-        if (window.GC_manualTableEntry) {
-          this.toggleInteractiveControls(true);
-        } else {
-          this.toggleInteractiveControls(false);
-          if (!window._GC_gpsBlockedShown && typeof window.GC_showGpsBlocked === "function") {
-            window._GC_gpsBlockedShown = true;
-            window.GC_showGpsBlocked();
-          }
+        this.toggleInteractiveControls(false);
+        if (!window._GC_gpsBlockedShown && typeof window.GC_showGpsBlocked === "function") {
+          window._GC_gpsBlockedShown = true;
+          window.GC_showGpsBlocked();
         }
       } else {
         badge.classList.add("gps-error");
         text.textContent = currentLangTexts.error;
-        if (window.GC_manualTableEntry) {
-          this.toggleInteractiveControls(true);
-        } else {
-          this.toggleInteractiveControls(false);
-          if (!window._GC_gpsBlockedShown && typeof window.GC_showGpsBlocked === "function") {
-            window._GC_gpsBlockedShown = true;
-            window.GC_showGpsBlocked();
-          }
+        this.toggleInteractiveControls(false);
+        if (!window._GC_gpsBlockedShown && typeof window.GC_showGpsBlocked === "function") {
+          window._GC_gpsBlockedShown = true;
+          window.GC_showGpsBlocked();
         }
       }
     },
@@ -5951,6 +5947,7 @@
     pendingActionAfterTableSelect = action;
   }
   function parseTableFromUrl() {
+    window.GC_qrTableDetected = false;
     try {
       localStorage.removeItem("grey_corner_table");
     } catch (e) {
@@ -5962,6 +5959,7 @@
       const canonicalTable = Number.isInteger(rawTable) && rawTable > 0 && rawTable <= 57 ? rawTable <= 15 ? 100 + rawTable : rawTable <= 34 ? 185 + rawTable : 266 + rawTable : rawTable;
       const isValidTable = Number.isInteger(canonicalTable) && (canonicalTable >= 101 && canonicalTable <= 115 || canonicalTable >= 201 && canonicalTable <= 219 || canonicalTable >= 301 && canonicalTable <= 323);
       clientTable = isValidTable ? String(canonicalTable) : null;
+      window.GC_qrTableDetected = Boolean(clientTable);
       try {
         if (clientTable) {
           sessionStorage.setItem("gc_session_table", clientTable);
@@ -6055,6 +6053,7 @@
   }
   function showTableSelectorModal() {
     playTapSound();
+    if (window.GC_qrTableDetected && clientTable) return;
     const modal = document.getElementById("tableModalOverlay");
     const grid = document.getElementById("tableGridSelect");
     if (!modal || !grid) return;
@@ -6379,11 +6378,9 @@
   }
   function GC_chooseTableFallback() {
     playTapSound();
+    if (window.GC_qrTableDetected && clientTable) return;
     GC_hideGpsBlocked();
     window.GC_manualTableEntry = true;
-    if (typeof window.GPSService !== "undefined" && typeof window.GPSService.toggleInteractiveControls === "function") {
-      window.GPSService.toggleInteractiveControls(true);
-    }
     if (typeof openTableModal === "function") {
       openTableModal();
     } else if (typeof showTableSelectorModal === "function") {
