@@ -150,6 +150,30 @@ header {
     margin: 0 auto;
 }
 
+/* Badge table (après scan QR) — or satiné, cohérent avec la charte du menu */
+.header-table-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0 auto;
+    padding: 6px 16px 6px 12px;
+    border-radius: 20px;
+    background: linear-gradient(135deg, var(--gold), var(--gold-dark));
+    color: #FFFFFF;
+    font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    box-shadow: 0 3px 10px rgba(164, 131, 50, 0.28);
+    user-select: none;
+    animation: headerTableIn 0.4s ease both;
+}
+.header-table-badge svg { flex-shrink: 0; }
+@keyframes headerTableIn {
+    from { opacity: 0; transform: translateY(-4px) scale(0.96); }
+    to   { opacity: 1; transform: none; }
+}
+
 .header-status-badge.status-open {
     background: rgba(46, 204, 113, 0.12);
     border: 1px solid rgba(46, 204, 113, 0.35);

@@ -648,6 +648,16 @@ export function updateTableUI() {
     badge.textContent = clientTable ? `${tableText[lang] || "Table"} ${clientTable}` : (selectText[lang] || "Sélectionner Table");
     badge.style.cursor = (window.GC_qrTableDetected && clientTable) ? "default" : "pointer";
   }
+  const headerTableBadge = document.getElementById("headerTableBadge");
+  const headerTableText = document.getElementById("headerTableText");
+  if (headerTableBadge && headerTableText) {
+    if (clientTable) {
+      headerTableText.textContent = getTableZoneName(clientTable);
+      headerTableBadge.style.display = "inline-flex";
+    } else {
+      headerTableBadge.style.display = "none";
+    }
+  }
   const ndTableBadge = document.getElementById("ndTableBadge");
   if (ndTableBadge) {
     const lang = window.currentLang || "fr";
